@@ -104,9 +104,28 @@ def test_r2_versioning_unsupported() -> None:
         assert "ListObjectVersions" not in profile.operation_map
 
 
+def test_b2_versioning_contract() -> None:
+    profiles = [p for p in fixture_profiles() if p.provider.id == "backblaze-b2"]
+    assert {p.scope.storage_class for p in profiles} == {"standard", "overdrive"}
+    for profile in profiles:
+        block = versioning_json(profile)
+        assert block["supported"] is True
+        assert block["status"] == "supported"
+        assert block["noncurrent_storage_billing"] == "storage_class_rate"
+        assert block["noncurrent_expiration_lifecycle"] is True
+        assert block["lifecycle_expiration_request_charge"] is False
+        assert block["minimum_storage_duration_days"] == 0
+        assert block["minimum_billable_object_size_bytes"] == 0
+        assert block["irreversible_enable"] is True
+        assert "https://www.backblaze.com/docs/cloud-storage-file-versions" in block["documentation_urls"]
+        # Every S3 call on versions is a free Class A/B/C transaction.
+        for operation in ["ListObjectVersions", "GetObjectVersion", "DeleteObjectVersion"]:
+            assert profile.operation_map[operation].meter_key == "free_operations"
+
+
 def test_unverified_providers_do_not_claim_support() -> None:
     for profile in fixture_profiles():
-        if profile.provider.id in {"aws-s3", "cloudflare-r2"}:
+        if profile.provider.id in {"aws-s3", "cloudflare-r2", "backblaze-b2"}:
             continue
         block = versioning_json(profile)
         assert block == {

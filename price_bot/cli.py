@@ -61,18 +61,34 @@ def refresh(
     catalog_version = make_catalog_version()
     allow_live = live or settings.live_enabled
 
+    failed: list[str] = []
     with store.session() as session:
         store.seed_provider_sources(session)
         for fetcher in selected_fetchers(provider):
-            result = fetcher.fetch(live=allow_live, fixture_dir=fixture_dir)
-            snapshot = store.record_fetch_result(session, fetcher, result, settings.raw_dir)
-            profiles = fetcher.build_profiles(result.payload, catalog_version, snapshot.sha256)
-            store.upsert_profiles(session, profiles)
+            # One provider's broken source (a pricing page that changed shape, a network error)
+            # must not keep the others from refreshing: each provider runs in its own savepoint,
+            # and a failure keeps that provider's previous profiles.
+            try:
+                with session.begin_nested():
+                    result = fetcher.fetch(live=allow_live, fixture_dir=fixture_dir)
+                    snapshot = store.record_fetch_result(session, fetcher, result, settings.raw_dir)
+                    profiles = fetcher.build_profiles(result.payload, catalog_version, snapshot.sha256)
+                    store.upsert_profiles(session, profiles)
+            except Exception as exc:  # noqa: BLE001 -- reported per provider, exit status below
+                failed.append(fetcher.provider_key)
+                console.print(
+                    f"[red]{fetcher.provider_key}[/red]: refresh failed, previous profiles kept: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                continue
             console.print(
                 f"[green]{fetcher.provider_key}[/green]: stored snapshot {snapshot.sha256[:12]} "
                 f"and {len(profiles)} profile(s)"
             )
         session.commit()
+    if failed:
+        console.print(f"[red]Refresh failed for: {', '.join(failed)}[/red]")
+        raise typer.Exit(code=1)
 
 
 @app.command()
