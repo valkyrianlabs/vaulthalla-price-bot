@@ -325,3 +325,9 @@ meson setup build && meson compile -C build && meson test -C build
 Profiles exclude taxes, enterprise discounts, promotional credits, account-wide usage outside Vaulthalla, private contracts, destination-specific egress exceptions, and invoice rounding that cannot be derived from Vaulthalla metrics.
 
 Confidence is lower for HTML-only sources and manual profiles. Self-host providers require operator-supplied infrastructure pricing.
+
+## License
+
+Copyright (C) 2025-2026 Valkyrian Labs LLC. Licensed under the GNU Affero General Public License, version 3 or
+later (AGPL-3.0-or-later); see `LICENSE` and `NOTICE`. "Vaulthalla" and "Valkyrian Labs" are trademarks of
+Valkyrian Labs LLC.
