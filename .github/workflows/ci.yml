@@ -24,3 +24,25 @@ jobs:
       # against committed fixtures.
       - name: Lint and test
         run: make test PYTHON=python
+
+  # The C++ port (meson.build): built and tested with GCC and libstdc++ on Linux. The wraps download their
+  # hash-pinned sources at setup; the tests themselves use no network.
+  cpp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CC: gcc-14
+      CXX: g++-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build tools
+        run: python -m pip install meson ninja
+      - name: Configure
+        run: meson setup build
+      - name: Build
+        run: meson compile -C build
+      - name: Test
+        run: meson test -C build --print-errorlogs

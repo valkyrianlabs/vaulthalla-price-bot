@@ -7,3 +7,8 @@
 *.pyc
 __pycache__/
 *.egg-info/
+# C++ port: meson build directories and the wraps' downloaded sources (subprojects/*.wrap pins them by hash).
+/build*/
+/subprojects/packagecache/
+/subprojects/*/
+!/subprojects/packagefiles/

@@ -307,6 +307,19 @@ Under pytest `.env` is never loaded (`tests/conftest.py`), so DB-backed tests ru
 exported `DATABASE_URL`. Point it at a throwaway database, never the shared service database. CI
 (`.github/workflows/ci.yml`) runs ruff and the offline tests.
 
+## C++ port (in progress)
+
+The bot is being ported to C++ (vaulthalla-server#547): libraries `pricebot-core` and `pricebot-parse` that the server
+consumes as a Meson subproject, and the hosted daemon `vaulthalla-price-bot`. The Python package stays the reference
+until the port replaces it. Layout: `meson.build`, `include/pricebot/`, `src/`, `tests/unit/` (GoogleTest),
+`tests/goldens/` (Python reference output the C++ must reproduce byte for byte), `subprojects/` (hash-pinned wraps;
+see `THIRD_PARTY.md`).
+
+```bash
+meson setup build && meson compile -C build && meson test -C build
+.venv/bin/python tests/goldens/regenerate.py --check   # the goldens still match the Python reference
+```
+
 ## Accuracy caveats
 
 Profiles exclude taxes, enterprise discounts, promotional credits, account-wide usage outside Vaulthalla, private contracts, destination-specific egress exceptions, and invoice rounding that cannot be derived from Vaulthalla metrics.

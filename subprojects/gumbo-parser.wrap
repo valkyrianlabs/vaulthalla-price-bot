@@ -1,0 +1,14 @@
+[wrap-file]
+# Gumbo, the maintained fork (codeberg.org/gumbo-parser/gumbo-parser; the original google/gumbo-parser is archived).
+# WrapDB stops at 0.12.1, which lacks the 0.14.x use-after-free fixes, so this wrap takes the 0.14.1 tag archive and
+# overlays its own build file (packagefiles/gumbo-parser/meson.build): upstream's builds a library but declares no
+# dependency a parent project can use. Codeberg serves no release asset for the tag; the hash pins the archive's
+# bytes, so a regenerated archive fails the download instead of building something else.
+directory = gumbo-parser
+source_url = https://codeberg.org/gumbo-parser/gumbo-parser/archive/0.14.1.tar.gz
+source_filename = gumbo-parser-0.14.1.tar.gz
+source_hash = ba5d13b9b508ec693613b3b61518163aced38f8e885f7e28dc047348a4e61365
+patch_directory = gumbo-parser
+
+[provide]
+dependency_names = gumbo
