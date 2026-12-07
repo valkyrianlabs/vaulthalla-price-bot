@@ -5,6 +5,7 @@
 pricebot_tests = executable('pricebot-tests',
   files(
     'test_dependencies.cpp',
+    'test_json.cpp',
   ),
   dependencies: [pricebot_parse_dep, gtest_dep],
   cpp_args: ['-DPRICEBOT_GOLDENS_DIR="' + meson.project_source_root() / 'tests' / 'goldens' + '"'],
