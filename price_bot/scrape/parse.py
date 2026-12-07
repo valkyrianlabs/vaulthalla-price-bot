@@ -23,3 +23,12 @@ def decimal_after(pattern: str, text: str, *, label: str) -> Decimal:
     if not match:
         raise ValueError(f"Could not parse decimal for {label}")
     return Decimal(match.group(1).replace(",", ""))
+
+
+def first_decimal(patterns: list[str], text: str, *, label: str) -> Decimal:
+    """The decimal captured by the first pattern that matches, tried in order."""
+    for pattern in patterns:
+        match = re.search(pattern, text, flags=re.IGNORECASE | re.MULTILINE | re.DOTALL)
+        if match:
+            return Decimal(match.group(1).replace(",", ""))
+    raise ValueError(f"Could not parse decimal for {label}")

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from decimal import Decimal
 
 from price_bot.normalizer.models import VersioningCapability
@@ -46,6 +47,43 @@ def r2_versioning() -> VersioningCapability:
     )
 
 
+def _pricing_table(text: str) -> dict[str, tuple[str, ...]] | None:
+    """Rows of the Markdown table whose header names both storage classes, keyed by lowercased
+    row label (footnote markup dropped); None when the page has no such table."""
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        header = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(header) < 3:
+            continue
+        if "standard storage" not in header[1].lower():
+            continue
+        if "infrequent access storage" not in header[2].lower():
+            continue
+        rows: dict[str, tuple[str, ...]] = {}
+        for row in lines[index + 2 :]:
+            if not row.strip().startswith("|"):
+                break
+            cells = [re.sub(r"<sup>.*?</sup>", "", cell).strip() for cell in row.strip().strip("|").split("|")]
+            label = re.sub(r"\s*\(.*?\)", "", cells[0]).strip().lower()
+            rows[label] = tuple(cells[1:])
+        return rows
+    return None
+
+
+def _cell_price(table: dict[str, tuple[str, ...]], label: str, column: int, what: str) -> Decimal:
+    cells = table.get(label)
+    if not cells or len(cells) <= column:
+        raise ValueError(f"Could not find {what} in the R2 pricing table")
+    match = re.search(r"\$\s*([0-9.,]+)", cells[column])
+    if not match:
+        raise ValueError(f"Could not parse decimal for {what}")
+    return Decimal(match.group(1).replace(",", ""))
+
+
+def _egress_free(cells: tuple[str, ...]) -> bool:
+    return bool(cells) and all(cell.lower().startswith("free") for cell in cells)
+
+
 class CloudflareR2Fetcher(ProviderFetcher):
     provider_key = "cloudflare-r2"
     display_name = "Cloudflare R2"
@@ -64,23 +102,30 @@ class CloudflareR2Fetcher(ProviderFetcher):
 
     def build_profiles(self, payload: bytes, catalog_version: str, source_snapshot_sha256: str):
         text = payload.decode("utf-8", errors="replace")
-        require_phrases(
-            text,
-            [
-                "Cloudflare R2",
-                "Class A",
-                "Class B",
-                "Infrequent Access",
-                "Egress is free",
-            ],
-        )
-        standard_storage = decimal_after(r"Standard storage.*?\$([0-9.]+)", text, label="R2 Standard storage")
-        standard_a = decimal_after(r"Standard Class A.*?\$([0-9.]+)", text, label="R2 Standard Class A")
-        standard_b = decimal_after(r"Standard Class B.*?\$([0-9.]+)", text, label="R2 Standard Class B")
-        ia_storage = decimal_after(r"Infrequent Access storage.*?\$([0-9.]+)", text, label="R2 IA storage")
-        ia_a = decimal_after(r"Infrequent Access Class A.*?\$([0-9.]+)", text, label="R2 IA Class A")
-        ia_b = decimal_after(r"Infrequent Access Class B.*?\$([0-9.]+)", text, label="R2 IA Class B")
-        ia_retrieval = decimal_after(r"Infrequent Access retrieval.*?\$([0-9.]+)", text, label="R2 IA retrieval")
+        require_phrases(text, ["R2", "Class A", "Class B", "Infrequent Access"])
+        table = _pricing_table(text)
+        if table is not None:
+            # The docs page (served as Markdown): one table, a column per storage class.
+            if not _egress_free(table.get("egress", ())):
+                raise ValueError("R2 pricing table no longer lists egress as free")
+            standard_storage = _cell_price(table, "storage", 0, "R2 Standard storage")
+            standard_a = _cell_price(table, "class a operations", 0, "R2 Standard Class A")
+            standard_b = _cell_price(table, "class b operations", 0, "R2 Standard Class B")
+            ia_storage = _cell_price(table, "storage", 1, "R2 IA storage")
+            ia_a = _cell_price(table, "class a operations", 1, "R2 IA Class A")
+            ia_b = _cell_price(table, "class b operations", 1, "R2 IA Class B")
+            ia_retrieval = _cell_price(table, "data retrieval", 1, "R2 IA retrieval")
+        else:
+            require_phrases(text, ["Egress is free"])
+            standard_storage = decimal_after(r"Standard storage.*?\$([0-9.]+)", text, label="R2 Standard storage")
+            standard_a = decimal_after(r"Standard Class A.*?\$([0-9.]+)", text, label="R2 Standard Class A")
+            standard_b = decimal_after(r"Standard Class B.*?\$([0-9.]+)", text, label="R2 Standard Class B")
+            ia_storage = decimal_after(r"Infrequent Access storage.*?\$([0-9.]+)", text, label="R2 IA storage")
+            ia_a = decimal_after(r"Infrequent Access Class A.*?\$([0-9.]+)", text, label="R2 IA Class A")
+            ia_b = decimal_after(r"Infrequent Access Class B.*?\$([0-9.]+)", text, label="R2 IA Class B")
+            ia_retrieval = decimal_after(
+                r"Infrequent Access retrieval.*?\$([0-9.]+)", text, label="R2 IA retrieval"
+            )
         return [
             self._profile(
                 "standard",
