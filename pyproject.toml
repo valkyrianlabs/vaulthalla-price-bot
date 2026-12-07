@@ -8,7 +8,9 @@ version = "0.1.0"
 description = "Fetch, normalize, publish, and serve Vaulthalla object storage pricing profiles."
 readme = "README.md"
 requires-python = ">=3.12"
-authors = [{ name = "Vaulthalla" }]
+authors = [{ name = "Valkyrian Labs LLC" }]
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE", "NOTICE"]
 dependencies = [
   "beautifulsoup4>=4.12",
   "cryptography>=42",
