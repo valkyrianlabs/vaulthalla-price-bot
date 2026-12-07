@@ -12,19 +12,7 @@ from price_bot.normalizer.rating_profile import (
     unsupported_versioning,
 )
 from price_bot.providers.base import ProviderFetcher, SourceDefinition
-from price_bot.scrape.parse import decimal_after, require_phrases
-
-CURATED = b"""# Cloudflare R2 pricing
-R2 Standard storage is $0.015 / GB-month.
-R2 Standard Class A operations are $4.50 / million requests.
-R2 Standard Class B operations are $0.36 / million requests.
-R2 Infrequent Access storage is $0.01 / GB-month.
-R2 Infrequent Access Class A operations are $9.00 / million requests.
-R2 Infrequent Access Class B operations are $0.90 / million requests.
-R2 Infrequent Access retrieval is $0.01 / GB.
-Egress is free. Cloudflare rounds up to the next billing unit.
-DeleteObject and AbortMultipartUpload are free.
-"""
+from price_bot.scrape.parse import require_phrases
 
 R2_S3_API_DOC_URL = "https://developers.cloudflare.com/r2/api/s3/api/"
 
@@ -97,35 +85,22 @@ class CloudflareR2Fetcher(ProviderFetcher):
             )
         ]
 
-    def curated_payload(self) -> bytes:
-        return CURATED
-
     def build_profiles(self, payload: bytes, catalog_version: str, source_snapshot_sha256: str):
         text = payload.decode("utf-8", errors="replace")
         require_phrases(text, ["R2", "Class A", "Class B", "Infrequent Access"])
         table = _pricing_table(text)
-        if table is not None:
-            # The docs page (served as Markdown): one table, a column per storage class.
-            if not _egress_free(table.get("egress", ())):
-                raise ValueError("R2 pricing table no longer lists egress as free")
-            standard_storage = _cell_price(table, "storage", 0, "R2 Standard storage")
-            standard_a = _cell_price(table, "class a operations", 0, "R2 Standard Class A")
-            standard_b = _cell_price(table, "class b operations", 0, "R2 Standard Class B")
-            ia_storage = _cell_price(table, "storage", 1, "R2 IA storage")
-            ia_a = _cell_price(table, "class a operations", 1, "R2 IA Class A")
-            ia_b = _cell_price(table, "class b operations", 1, "R2 IA Class B")
-            ia_retrieval = _cell_price(table, "data retrieval", 1, "R2 IA retrieval")
-        else:
-            require_phrases(text, ["Egress is free"])
-            standard_storage = decimal_after(r"Standard storage.*?\$([0-9.]+)", text, label="R2 Standard storage")
-            standard_a = decimal_after(r"Standard Class A.*?\$([0-9.]+)", text, label="R2 Standard Class A")
-            standard_b = decimal_after(r"Standard Class B.*?\$([0-9.]+)", text, label="R2 Standard Class B")
-            ia_storage = decimal_after(r"Infrequent Access storage.*?\$([0-9.]+)", text, label="R2 IA storage")
-            ia_a = decimal_after(r"Infrequent Access Class A.*?\$([0-9.]+)", text, label="R2 IA Class A")
-            ia_b = decimal_after(r"Infrequent Access Class B.*?\$([0-9.]+)", text, label="R2 IA Class B")
-            ia_retrieval = decimal_after(
-                r"Infrequent Access retrieval.*?\$([0-9.]+)", text, label="R2 IA retrieval"
-            )
+        if table is None:
+            raise ValueError("R2 pricing page has no Standard / Infrequent Access pricing table")
+        # The docs page (served as Markdown): one table, a column per storage class.
+        if not _egress_free(table.get("egress", ())):
+            raise ValueError("R2 pricing table no longer lists egress as free")
+        standard_storage = _cell_price(table, "storage", 0, "R2 Standard storage")
+        standard_a = _cell_price(table, "class a operations", 0, "R2 Standard Class A")
+        standard_b = _cell_price(table, "class b operations", 0, "R2 Standard Class B")
+        ia_storage = _cell_price(table, "storage", 1, "R2 IA storage")
+        ia_a = _cell_price(table, "class a operations", 1, "R2 IA Class A")
+        ia_b = _cell_price(table, "class b operations", 1, "R2 IA Class B")
+        ia_retrieval = _cell_price(table, "data retrieval", 1, "R2 IA retrieval")
         return [
             self._profile(
                 "standard",

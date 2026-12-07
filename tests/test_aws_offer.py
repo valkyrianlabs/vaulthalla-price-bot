@@ -9,7 +9,6 @@ from pathlib import Path
 import httpx
 import pytest
 
-from price_bot.normalizer.rating_profile import stable_json_bytes
 from price_bot.providers import aws_offer
 from price_bot.providers.aws_offer import (
     DATA_TRANSFER_OFFER,
@@ -18,7 +17,7 @@ from price_bot.providers.aws_offer import (
     extract_region_prices,
     parse_payload,
 )
-from price_bot.providers.aws_s3 import CURATED_PRICES, VERSIONING_OPERATIONS, AwsS3Fetcher
+from price_bot.providers.aws_s3 import VERSIONING_OPERATIONS, AwsS3Fetcher
 from price_bot.scrape.http import PriceBotHttpClient
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -80,6 +79,47 @@ LEGACY_US_EAST_1_RATES = {
         "request_read": "0.001",
         "egress": "0.09",
         "retrieval": "0.01",
+    },
+}
+
+
+_US_STANDARD_STORAGE = [["0", "51200", "0.023"], ["51200", "512000", "0.022"], ["512000", None, "0.021"]]
+_EGRESS = [["0", "10240", "0.09"], ["10240", "51200", "0.085"], ["51200", "153600", "0.07"], ["153600", None, "0.05"]]
+_US_CLASSES = {
+    "standard": {
+        "storage_gb_month": _US_STANDARD_STORAGE,
+        "put_copy_post_list_1000": "0.005",
+        "get_head_other_1000": "0.0004",
+    },
+    "standard-ia": {
+        "storage_gb_month": [["0", None, "0.0125"]],
+        "put_copy_post_list_1000": "0.01",
+        "get_head_other_1000": "0.001",
+        "retrieval_gb": "0.01",
+    },
+}
+# What the committed bundle fixture (AmazonS3 offer 20261015173540, AWSDataTransfer offer
+# 20260916132208) must extract to, per region. A test oracle only: the bot has no price table.
+EXPECTED_REGION_PRICES = {
+    "us-east-1": {"classes": _US_CLASSES, "egress_gb": _EGRESS},
+    "us-east-2": {"classes": _US_CLASSES, "egress_gb": _EGRESS},
+    "us-west-2": {"classes": _US_CLASSES, "egress_gb": _EGRESS},
+    "eu-west-1": {"classes": _US_CLASSES, "egress_gb": _EGRESS},
+    "eu-central-1": {
+        "classes": {
+            "standard": {
+                "storage_gb_month": [["0", "51200", "0.0245"], ["51200", "512000", "0.0235"], ["512000", None, "0.0225"]],
+                "put_copy_post_list_1000": "0.0054",
+                "get_head_other_1000": "0.00043",
+            },
+            "standard-ia": {
+                "storage_gb_month": [["0", None, "0.0135"]],
+                "put_copy_post_list_1000": "0.01",
+                "get_head_other_1000": "0.001",
+                "retrieval_gb": "0.01",
+            },
+        },
+        "egress_gb": _EGRESS,
     },
 }
 
@@ -159,24 +199,17 @@ def test_unit_drift_is_rejected() -> None:
         extract_region_prices(offer, load_offer(DATA_TRANSFER_OFFER, "us-east-1"), "us-east-1")
 
 
-def test_curated_fallback_matches_live_extraction_fixture() -> None:
-    _, extracted = parse_payload(BUNDLE.read_bytes())
+def test_bundle_fixture_extracts_expected_prices_for_every_region() -> None:
+    extracted = parse_payload(BUNDLE.read_bytes())
     assert {item.region for item in extracted} == set(aws_offer.DEFAULT_REGIONS)
     for region_prices in extracted:
-        assert region_prices.prices_json() == json.loads(
-            json.dumps(CURATED_PRICES["regions"][region_prices.region])
-        ), region_prices.region
-    bundle = json.loads(BUNDLE.read_text())
-    offers = bundle["regions"]["us-east-1"]
-    assert CURATED_PRICES["offers"][S3_OFFER]["version"] == offers[S3_OFFER]["version"]
-    assert (
-        CURATED_PRICES["offers"][DATA_TRANSFER_OFFER]["version"]
-        == offers[DATA_TRANSFER_OFFER]["version"]
-    )
+        assert region_prices.prices_json() == EXPECTED_REGION_PRICES[region_prices.region], region_prices.region
+        assert region_prices.offers[S3_OFFER]["version"] == "20261015173540"
+        assert region_prices.offers[DATA_TRANSFER_OFFER]["version"] == "20260916132208"
 
 
 def test_raw_offer_fixtures_match_bundle() -> None:
-    _, extracted = parse_payload(BUNDLE.read_bytes())
+    extracted = parse_payload(BUNDLE.read_bytes())
     by_region = {item.region: item for item in extracted}
     for region in ("us-east-1", "eu-central-1"):
         raw = extract_region_prices(
@@ -185,11 +218,9 @@ def test_raw_offer_fixtures_match_bundle() -> None:
         assert raw.prices_json() == by_region[region].prices_json()
 
 
-@pytest.mark.parametrize("source", ["bundle", "curated"])
-def test_aws_profiles_keep_legacy_shape(source: str) -> None:
+def test_aws_profiles_keep_legacy_shape() -> None:
     fetcher = AwsS3Fetcher()
-    payload = BUNDLE.read_bytes() if source == "bundle" else fetcher.curated_payload()
-    profiles = fetcher.build_profiles(payload, "test-catalog", "abc123")
+    profiles = fetcher.build_profiles(BUNDLE.read_bytes(), "test-catalog", "abc123")
     assert {(p.scope.region, p.scope.storage_class) for p in profiles} == {
         (region, storage_class)
         for region in aws_offer.DEFAULT_REGIONS
@@ -223,33 +254,15 @@ def test_aws_profiles_keep_legacy_shape(source: str) -> None:
         assert profile.provenance["documented_constants"]["documentation_url"].startswith(
             "https://docs.aws.amazon.com/"
         )
-        assert profile.provenance["source_mode"] == (
-            "live_extract" if source == "bundle" else "curated"
-        )
-        assert profile.provenance["retrieved_at"]
+        assert profile.provenance["offers"][S3_OFFER]["version"] == "20261015173540"
 
 
-def test_legacy_snapshot_still_normalizes() -> None:
-    legacy = {
-        "serviceCode": "AmazonS3",
-        "region": "us-east-1",
-        "standard": {
-            "storage_gb_month": "0.023",
-            "put_copy_post_list_1000": "0.005",
-            "get_head_1000": "0.0004",
-            "egress_gb": "0.09",
-        },
-        "standard_ia": {
-            "storage_gb_month": "0.0125",
-            "put_copy_post_list_1000": "0.01",
-            "get_head_1000": "0.001",
-            "retrieval_gb": "0.01",
-            "egress_gb": "0.09",
-        },
-    }
-    profiles = AwsS3Fetcher().build_profiles(json.dumps(legacy).encode(), "test", "abc")
-    assert [p.profile_id for p in profiles] == ["aws-s3/us-east-1/standard", "aws-s3/us-east-1/standard-ia"]
-    assert profiles[0].provenance["source_mode"] == "legacy"
+def test_snapshots_other_than_a_live_extract_are_rejected() -> None:
+    # Hand-written single-region and curated-table snapshots stored by older releases are not
+    # live extractions and never become profiles again.
+    for data in ({"serviceCode": "AmazonS3", "region": "us-east-1"}, {"format": "vaulthalla.aws-s3-curated.v1"}):
+        with pytest.raises(OfferExtractionError, match="unsupported AWS S3 snapshot format"):
+            AwsS3Fetcher().build_profiles(json.dumps(data).encode(), "test", "abc")
 
 
 class FixtureClient:
@@ -276,8 +289,8 @@ class FixtureClient:
 def test_live_fetch_extracts_and_trims() -> None:
     client = FixtureClient()
     fetcher = AwsS3Fetcher(regions=("us-east-1", "eu-central-1"), client_factory=lambda: client)
-    result = fetcher.fetch(live=True, fixture_dir=None)
-    assert result.metadata["mode"] == "live"
+    result = fetcher.fetch_live()
+    assert result.mode == "live"
     assert client.closed
     assert sorted(client.urls) == sorted(
         aws_offer.offer_url(code, region)
@@ -289,30 +302,28 @@ def test_live_fetch_extracts_and_trims() -> None:
     # Only the SKUs that are priced survive trimming (decoys are dropped).
     assert len(bundle["regions"]["us-east-1"][S3_OFFER]["products"]) == 7
     assert len(bundle["regions"]["us-east-1"][DATA_TRANSFER_OFFER]["products"]) == 1
-    profiles = fetcher.build_profiles(result.payload, "live-catalog", "abc")
+    profiles = fetcher.profiles_from(result, "live-catalog", "abc")
     assert len(profiles) == 4
-    assert all(p.provenance["source_mode"] == "live_extract" for p in profiles)
+    assert all(p.provenance["source_mode"] == "live" for p in profiles)
+    assert all(p.provenance["retrieved_at"] == result.fetched_at for p in profiles)
     assert profiles[0].provenance["offers"][S3_OFFER]["url"].endswith("/eu-central-1/index.json")
 
 
-def test_live_fetch_failure_falls_back_to_curated() -> None:
+def test_live_fetch_failure_raises_instead_of_falling_back() -> None:
     client = FixtureClient()
     fetcher = AwsS3Fetcher(regions=("us-east-1", "ap-south-1"), client_factory=lambda: client)
-    result = fetcher.fetch(live=True, fixture_dir=None)
-    assert result.metadata["mode"] == "curated-fallback"
-    assert "ConnectError" in result.metadata["live_error"]
+    with pytest.raises(httpx.ConnectError):
+        fetcher.fetch_live()
     assert client.closed
-    assert result.payload == stable_json_bytes(CURATED_PRICES)
-    assert len(fetcher.build_profiles(result.payload, "c", "abc")) == 10
 
 
-def test_fixture_dir_takes_precedence_over_live() -> None:
+def test_fixture_load_never_creates_a_live_client() -> None:
     def explode():
         raise AssertionError("live client must not be created when a fixture is used")
 
     fetcher = AwsS3Fetcher(client_factory=explode)
-    result = fetcher.fetch(live=True, fixture_dir=FIXTURES / "providers")
-    assert result.metadata["mode"] == "fixture"
+    result = fetcher.load_fixture(FIXTURES / "providers")
+    assert result.mode == "fixture"
 
 
 def test_download_to_streams_and_enforces_size_cap() -> None:

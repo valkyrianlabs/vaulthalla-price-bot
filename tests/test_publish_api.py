@@ -10,7 +10,7 @@ from price_bot.api.main import create_app
 from price_bot.cli import app
 from price_bot.config import load_settings
 
-FIXTURE_DIR = Path(__file__).parent / "fixtures" / "providers"
+from support import FakeWeb
 
 
 def test_cli_estimate_fixture() -> None:
@@ -45,10 +45,11 @@ def test_refresh_publish_validate_and_api_with_database_url(tmp_path: Path, monk
     }
     for key, value in env.items():
         monkeypatch.setenv(key, value)
+    FakeWeb(monkeypatch)
     runner = CliRunner()
     for command in [
         ["db", "init"],
-        ["refresh", "--fixture-dir", str(FIXTURE_DIR)],
+        ["refresh", "--live"],
         ["publish", "--out", str(public_dir)],
         ["validate", str(public_dir / "manifest.json")],
     ]:

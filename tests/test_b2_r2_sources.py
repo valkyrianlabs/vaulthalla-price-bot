@@ -14,9 +14,7 @@ from pathlib import Path
 import pytest
 
 from price_bot.normalizer.rating_profile import profile_json_dict
-from price_bot.providers.backblaze_b2 import CURATED as B2_CURATED
 from price_bot.providers.backblaze_b2 import BackblazeB2Fetcher
-from price_bot.providers.cloudflare_r2 import CURATED as R2_CURATED
 from price_bot.providers.cloudflare_r2 import CloudflareR2Fetcher
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "providers"
@@ -26,12 +24,8 @@ def rates(profile) -> dict[str, Decimal]:
     return {key: Decimal(str(m["tiers"][0]["rate"])) for key, m in profile_json_dict(profile)["meters"].items()}
 
 
-@pytest.mark.parametrize(
-    "payload",
-    [(FIXTURE_DIR / "backblaze_b2.html").read_bytes(), B2_CURATED],
-    ids=["live-page-2026-12", "curated"],
-)
-def test_b2_parses_live_page_layout_and_curated_payload(payload: bytes) -> None:
+def test_b2_parses_live_page_layout() -> None:
+    payload = (FIXTURE_DIR / "backblaze_b2.html").read_bytes()
     profiles = {p.scope.storage_class: p for p in BackblazeB2Fetcher().build_profiles(payload, "c", "s")}
     assert set(profiles) == {"standard", "overdrive"}
     standard = profiles["standard"]
@@ -65,12 +59,8 @@ def test_b2_rejects_a_page_without_its_prices() -> None:
         BackblazeB2Fetcher().build_profiles(b"<html><body>Backblaze B2</body></html>", "c", "s")
 
 
-@pytest.mark.parametrize(
-    "payload",
-    [(FIXTURE_DIR / "cloudflare_r2.md").read_bytes(), R2_CURATED],
-    ids=["live-docs-2026-12", "curated"],
-)
-def test_r2_parses_docs_table_and_curated_payload(payload: bytes) -> None:
+def test_r2_parses_docs_table() -> None:
+    payload = (FIXTURE_DIR / "cloudflare_r2.md").read_bytes()
     profiles = {p.scope.storage_class: p for p in CloudflareR2Fetcher().build_profiles(payload, "c", "s")}
     assert rates(profiles["standard"]) == {
         "storage": Decimal("0.015"),
@@ -97,3 +87,10 @@ def test_r2_refuses_a_table_that_charges_egress() -> None:
     )
     with pytest.raises(ValueError, match="egress"):
         CloudflareR2Fetcher().build_profiles(payload, "c", "s")
+
+
+def test_r2_rejects_a_page_without_its_pricing_table() -> None:
+    with pytest.raises(ValueError, match="pricing table"):
+        CloudflareR2Fetcher().build_profiles(
+            b"R2 Class A Class B Infrequent Access. Egress is free.", "c", "s"
+        )

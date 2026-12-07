@@ -12,8 +12,8 @@ not internet egress, so it is deliberately not used.
 The pipeline is: download each offer (streamed to a bounded spooled temp file), keep only the
 SKUs Vaulthalla prices (``trim_offer``), and store that trimmed, still AWS-shaped subset as the
 raw snapshot. ``extract_region_prices`` turns a trimmed (or full) offer pair into
-``RegionPrices``, refusing ambiguous or missing SKUs so a format change falls back to the curated
-table instead of publishing wrong numbers.
+``RegionPrices``, refusing ambiguous or missing SKUs so a format change fails the fetch instead of
+publishing wrong numbers (the latest successful extraction then stays published, marked stale).
 """
 
 from __future__ import annotations
@@ -34,7 +34,6 @@ DATA_TRANSFER_OFFER = "AWSDataTransfer"
 OFFER_CODES = (S3_OFFER, DATA_TRANSFER_OFFER)
 
 EXTRACT_FORMAT = "vaulthalla.aws-s3-offer-extract.v1"
-CURATED_FORMAT = "vaulthalla.aws-s3-curated.v1"
 
 DEFAULT_REGIONS = ("us-east-1", "us-east-2", "us-west-2", "eu-west-1", "eu-central-1")
 
@@ -127,11 +126,6 @@ class RateBand:
     def to_json(self) -> list[str | None]:
         return [self.start, self.end, self.rate]
 
-    @classmethod
-    def from_json(cls, item: list[str | None]) -> RateBand:
-        start, end, rate = item
-        return cls(start=str(start), end=None if end is None else str(end), rate=str(rate))
-
 
 @dataclass
 class ClassPrices:
@@ -150,15 +144,6 @@ class ClassPrices:
             data["retrieval_gb"] = self.retrieval_gb
         return data
 
-    @classmethod
-    def from_json(cls, data: dict[str, Any]) -> ClassPrices:
-        return cls(
-            storage_gb_month=[RateBand.from_json(item) for item in data["storage_gb_month"]],
-            request_tier1_per_1000=str(data["put_copy_post_list_1000"]),
-            request_tier2_per_1000=str(data["get_head_other_1000"]),
-            retrieval_gb=str(data["retrieval_gb"]) if "retrieval_gb" in data else None,
-        )
-
 
 @dataclass
 class RegionPrices:
@@ -169,24 +154,11 @@ class RegionPrices:
     skus: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def prices_json(self) -> dict[str, Any]:
-        """Only the price values: what the curated table stores and what tests compare."""
+        """Only the price values: what tests compare."""
         return {
             "classes": {name: prices.to_json() for name, prices in sorted(self.classes.items())},
             "egress_gb": [band.to_json() for band in self.egress_gb],
         }
-
-    @classmethod
-    def from_curated(
-        cls, region: str, data: dict[str, Any], offers: dict[str, dict[str, str]]
-    ) -> RegionPrices:
-        return cls(
-            region=region,
-            classes={
-                name: ClassPrices.from_json(value) for name, value in data["classes"].items()
-            },
-            egress_gb=[RateBand.from_json(item) for item in data["egress_gb"]],
-            offers=offers,
-        )
 
 
 class OfferExtractionError(ValueError):
@@ -346,50 +318,19 @@ def build_extract_bundle(
     return bundle
 
 
-def parse_payload(payload: bytes) -> tuple[dict[str, Any], list[RegionPrices]]:
-    """Parse a stored AWS snapshot (live extract bundle or curated table) into region prices."""
+def parse_payload(payload: bytes) -> list[RegionPrices]:
+    """Parse a stored AWS snapshot (a live extract bundle) into region prices."""
     data = json.loads(payload)
     payload_format = data.get("format")
-    if payload_format == EXTRACT_FORMAT:
-        regions = [
-            extract_region_prices(offers[S3_OFFER], offers[DATA_TRANSFER_OFFER], region)
-            for region, offers in sorted(data["regions"].items())
-        ]
-    elif payload_format == CURATED_FORMAT:
-        regions = [
-            RegionPrices.from_curated(region, values, data.get("offers", {}))
-            for region, values in sorted(data["regions"].items())
-        ]
-    elif payload_format is None and data.get("serviceCode") == "AmazonS3":
-        regions = [_legacy_region(data)]
-    else:
+    if payload_format != EXTRACT_FORMAT:
         raise OfferExtractionError(f"unsupported AWS S3 snapshot format {payload_format!r}")
+    regions = [
+        extract_region_prices(offers[S3_OFFER], offers[DATA_TRANSFER_OFFER], region)
+        for region, offers in sorted(data["regions"].items())
+    ]
     if not regions:
         raise OfferExtractionError("AWS S3 snapshot contains no regions")
-    return data, regions
-
-
-def _legacy_region(data: dict[str, Any]) -> RegionPrices:
-    """Pre-extraction snapshots (single region, hand-written shape) stored by older releases."""
-    standard = data["standard"]
-    ia = data["standard_ia"]
-    return RegionPrices(
-        region=data["region"],
-        classes={
-            "standard": ClassPrices(
-                storage_gb_month=[RateBand("0", None, standard["storage_gb_month"])],
-                request_tier1_per_1000=standard["put_copy_post_list_1000"],
-                request_tier2_per_1000=standard["get_head_1000"],
-            ),
-            "standard-ia": ClassPrices(
-                storage_gb_month=[RateBand("0", None, ia["storage_gb_month"])],
-                request_tier1_per_1000=ia["put_copy_post_list_1000"],
-                request_tier2_per_1000=ia["get_head_1000"],
-                retrieval_gb=ia["retrieval_gb"],
-            ),
-        },
-        egress_gb=[RateBand("0", None, standard["egress_gb"])],
-    )
+    return regions
 
 
 def download_offer_json(client, url: str, *, max_bytes: int = MAX_OFFER_BYTES) -> dict[str, Any]:

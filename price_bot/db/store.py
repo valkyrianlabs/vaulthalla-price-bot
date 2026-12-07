@@ -38,6 +38,11 @@ from price_bot.normalizer.models import (
     VersioningCapability,
 )
 from price_bot.normalizer.rating_profile import finalize_profile_integrity, utc_now_iso
+from price_bot.providers.base import PUBLISHABLE_SOURCE_MODES
+from price_bot.publish.freshness import apply_fetch_status
+
+# SourceFetchRun.status values for an attempt whose payload was stored and parsed.
+SUCCESS_STATUSES = frozenset({"success", "unchanged"})
 
 
 @dataclass(frozen=True)
@@ -136,7 +141,9 @@ class Store:
         )
         payload = result.payload
         raw_sha = hashlib.sha256(payload).hexdigest()
-        today = datetime.now(UTC)
+        # The fetch time stamped on the profiles (provenance.retrieved_at), so `normalize` can
+        # re-derive them later with the same time.
+        today = _parse_iso(result.fetched_at)
         blob_path = (
             raw_dir
             / fetcher.provider_key
@@ -183,14 +190,69 @@ class Store:
         session.flush()
         return snapshot
 
-    def latest_snapshot(self, session: Session, provider_key: str) -> RawPriceSnapshot | None:
-        return session.scalar(
-            select(RawPriceSnapshot)
-            .join(Provider, Provider.id == RawPriceSnapshot.provider_id)
-            .where(Provider.provider_key == provider_key)
-            .order_by(RawPriceSnapshot.fetched_at.desc(), RawPriceSnapshot.id.desc())
-            .limit(1)
+    def record_fetch_failure(self, session: Session, fetcher, error: str) -> None:
+        """Record a failed live attempt (fetch or parse); the provider's stored profiles stay."""
+        provider = self.ensure_provider(
+            session, fetcher.provider_key, fetcher.display_name, fetcher.api_family
         )
+        source_def = fetcher.sources()[0]
+        source = self.ensure_source(
+            session,
+            provider,
+            source_def.kind,
+            source_def.url,
+            source_def.region,
+            source_def.priority,
+        )
+        session.add(
+            SourceFetchRun(
+                source_id=source.id,
+                finished_at=datetime.now(UTC).replace(microsecond=0),
+                status="failed",
+                error=error[:500],
+                metadata_={"mode": "live"},
+            )
+        )
+        session.flush()
+
+    def _live_runs(self, session: Session, provider_id: int) -> list[SourceFetchRun]:
+        """The provider's live fetch attempts, newest first."""
+        rows = session.scalars(
+            select(SourceFetchRun)
+            .join(ProviderSource, ProviderSource.id == SourceFetchRun.source_id)
+            .where(ProviderSource.provider_id == provider_id)
+            .order_by(SourceFetchRun.finished_at.desc(), SourceFetchRun.id.desc())
+        ).all()
+        return [row for row in rows if (row.metadata_ or {}).get("mode") == "live"]
+
+    def latest_successful_fetch(self, session: Session, provider_key: str) -> SourceFetchRun | None:
+        provider = session.scalar(select(Provider).where(Provider.provider_key == provider_key))
+        if provider is None:
+            return None
+        return next(
+            (run for run in self._live_runs(session, provider.id) if run.status in SUCCESS_STATUSES),
+            None,
+        )
+
+    def fetch_status(self, session: Session, provider_id: int) -> dict | None:
+        """The outcome of the provider's latest live attempt (see publish/freshness.py)."""
+        runs = self._live_runs(session, provider_id)
+        if not runs:
+            return None
+        latest = runs[0]
+        if latest.status in SUCCESS_STATUSES:
+            return {"status": "succeeded", "attempted_at": iso_utc(latest.finished_at)}
+        failing = []
+        for run in runs:
+            if run.status in SUCCESS_STATUSES:
+                break
+            failing.append(run)
+        return {
+            "status": "failed",
+            "attempted_at": iso_utc(latest.finished_at),
+            "failing_since": iso_utc(failing[-1].finished_at),
+            "error": latest.error or "unknown error",
+        }
 
     def read_snapshot_payload(self, blob_uri: str) -> bytes:
         return zstd.ZstdDecompressor().decompress(Path(blob_uri).read_bytes())
@@ -297,32 +359,50 @@ class Store:
                 )
         session.flush()
 
-    def latest_profiles(self, session: Session) -> list[RatingProfile]:
+    def publishable_profiles(self, session: Session) -> list[RatingProfile]:
+        """Per provider, every profile of its latest successful refresh, with its fetch status.
+
+        Only profiles read from a live fetch (or rate-less manual profiles) qualify; anything else
+        in the database (fixture or pre-``source_mode`` rows) is never published. Taking the whole
+        latest refresh, not the newest row per profile id, drops a storage class the provider no
+        longer lists instead of republishing its last price forever.
+        """
         rows = session.scalars(
-            select(PriceProfile)
-            .join(Provider)
-            .order_by(PriceProfile.profile_key, PriceProfile.created_at.desc(), PriceProfile.id.desc())
+            select(PriceProfile).order_by(PriceProfile.created_at.desc(), PriceProfile.id.desc())
         ).all()
-        selected: dict[str, PriceProfile] = {}
+        latest_version: dict[int, str] = {}
+        selected: list[PriceProfile] = []
         for row in rows:
-            selected.setdefault(row.profile_key, row)
-        return [self.profile_from_row(row) for row in selected.values()]
+            if (row.provenance or {}).get("source_mode") not in PUBLISHABLE_SOURCE_MODES:
+                continue
+            if latest_version.setdefault(row.provider_id, row.catalog_version) == row.catalog_version:
+                selected.append(row)
+
+        statuses: dict[int, dict | None] = {}
+        profiles: list[RatingProfile] = []
+        for row in selected:
+            profile = self.profile_from_row(row)
+            if profile.provenance.get("source_mode") == "live":
+                if row.provider_id not in statuses:
+                    statuses[row.provider_id] = self.fetch_status(session, row.provider_id)
+                apply_fetch_status(profile, statuses[row.provider_id])
+                finalize_profile_integrity(profile)
+            profiles.append(profile)
+        return sorted(profiles, key=lambda item: item.profile_id)
 
     def profile_by_scope(
         self, session: Session, provider_key: str, region: str, storage_class: str
     ) -> RatingProfile | None:
-        row = session.scalar(
-            select(PriceProfile)
-            .join(Provider)
-            .where(
-                Provider.provider_key == provider_key,
-                PriceProfile.region == region,
-                PriceProfile.storage_class == storage_class,
-            )
-            .order_by(PriceProfile.created_at.desc(), PriceProfile.id.desc())
-            .limit(1)
+        return next(
+            (
+                profile
+                for profile in self.publishable_profiles(session)
+                if profile.provider.id == provider_key
+                and profile.scope.region == region
+                and profile.scope.storage_class == storage_class
+            ),
+            None,
         )
-        return self.profile_from_row(row) if row else None
 
     def profile_from_row(self, row: PriceProfile) -> RatingProfile:
         provenance = dict(row.provenance or {})
@@ -378,8 +458,8 @@ class Store:
             profile_id=row.profile_key,
             catalog_version=row.catalog_version,
             generated_at=generated_at,
-            effective_at=_iso(row.effective_at),
-            expires_at=_iso(row.expires_at) if row.expires_at else None,
+            effective_at=iso_utc(row.effective_at),
+            expires_at=iso_utc(row.expires_at) if row.expires_at else None,
             provider=ProviderInfo(
                 id=row.provider.provider_key,
                 display_name=row.provider.display_name,
@@ -450,7 +530,10 @@ def _parse_iso(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def _iso(value: object) -> str:
+def iso_utc(value: object) -> str:
     if isinstance(value, datetime):
+        # SQLite hands timezone-aware columns back naive; every stored time is UTC.
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=UTC)
         return value.astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     return str(value)

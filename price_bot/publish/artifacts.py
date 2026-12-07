@@ -16,6 +16,8 @@ from price_bot.normalizer.rating_profile import (
     stable_json_bytes,
     utc_now_iso,
 )
+from price_bot.providers.base import PUBLISHABLE_SOURCE_MODES
+from price_bot.publish.freshness import expires_at
 from price_bot.publish.signing import verify_signature, write_signature
 
 
@@ -26,11 +28,22 @@ def publish_catalog(session: Session, store, out: Path, settings: Settings) -> M
     profiles_dir.mkdir(parents=True, exist_ok=True)
     schemas_dir.mkdir(parents=True, exist_ok=True)
 
-    profiles = sorted(store.latest_profiles(session), key=lambda item: item.profile_id)
+    profiles = sorted(store.publishable_profiles(session), key=lambda item: item.profile_id)
     if not profiles:
-        raise RuntimeError("No profiles found. Run price-bot refresh or normalize first.")
+        raise RuntimeError("No profiles found. Run price-bot refresh --live first.")
+    not_fetched = [
+        profile.profile_id
+        for profile in profiles
+        if profile.provenance.get("source_mode") not in PUBLISHABLE_SOURCE_MODES
+    ]
+    if not_fetched:
+        # Rates are published only as read from a live fetch of the provider's source.
+        raise RuntimeError(f"Refusing to publish profiles not read from a live fetch: {not_fetched}")
     catalog_version = max(profile.catalog_version for profile in profiles)
     generated_at = utc_now_iso()
+    # Every profile expires a fixed time after this publish (publish/freshness.py): a consumer
+    # still holding it past expires_at knows the bot has stopped publishing.
+    profile_expires_at = expires_at(generated_at)
 
     profile_refs: list[ManifestProfileRef] = []
     full_catalog_payload: list[dict] = []
@@ -38,6 +51,7 @@ def publish_catalog(session: Session, store, out: Path, settings: Settings) -> M
         rel = _profile_relpath(profile)
         target = out / rel
         target.parent.mkdir(parents=True, exist_ok=True)
+        profile.expires_at = profile_expires_at
         profile.integrity.signature_ref = f"{rel}.sig"
         profile.integrity.content_sha256 = compute_profile_sha256(profile)
         payload = profile_json_bytes(profile)
