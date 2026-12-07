@@ -1,0 +1,2 @@
+# Copyright (c) 2026 Valkyrian Labs LLC
+option('tests', type: 'feature', value: 'auto', description: 'Build the GoogleTest suite (never built as a subproject)')
