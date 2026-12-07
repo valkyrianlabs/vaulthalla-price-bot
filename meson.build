@@ -47,6 +47,7 @@ pricebot_core_lib = static_library('pricebot_core',
   files(
     'src/core/decimal.cpp',
     'src/core/json.cpp',
+    'src/core/models.cpp',
     'src/core/version.cpp',
   ),
   include_directories: inc,
