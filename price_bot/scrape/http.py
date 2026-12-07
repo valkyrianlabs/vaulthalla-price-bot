@@ -22,7 +22,8 @@ class PriceBotHttpClient:
             timeout=httpx.Timeout(30.0),
         )
 
-    @retry(wait=wait_exponential(multiplier=1, min=1, max=16), stop=stop_after_attempt(3))
+    # reraise: a failure is recorded (and published) as the real error, not a tenacity RetryError.
+    @retry(wait=wait_exponential(multiplier=1, min=1, max=16), stop=stop_after_attempt(3), reraise=True)
     def get(self, url: str) -> httpx.Response:
         response = self.client.get(url)
         response.raise_for_status()

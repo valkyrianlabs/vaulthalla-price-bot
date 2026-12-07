@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import uuid
-from pathlib import Path
 
 import pytest
 from sqlalchemy import select
@@ -10,9 +9,8 @@ from price_bot.config import load_settings
 from price_bot.db.models import Base, PriceProfile
 from price_bot.db.store import Store
 from price_bot.normalizer.rating_profile import profile_json_dict
-from price_bot.providers import all_fetchers
 
-FIXTURE_DIR = Path(__file__).parent / "fixtures" / "providers"
+from support import live_fixture_profiles
 
 
 @pytest.fixture
@@ -27,10 +25,7 @@ def store() -> Store:
 
 def test_profiles_survive_db_round_trip_including_versioning(store: Store) -> None:
     catalog_version = f"roundtrip-{uuid.uuid4().hex}"
-    profiles = []
-    for fetcher in all_fetchers():
-        payload = (FIXTURE_DIR / fetcher.sources()[0].fixture_name).read_bytes()
-        profiles.extend(fetcher.build_profiles(payload, catalog_version, "abc123"))
+    profiles = live_fixture_profiles(catalog_version)
 
     with store.session() as session:
         try:

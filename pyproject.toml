@@ -53,3 +53,7 @@ ignore = ["E501"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+
+[tool.ruff.lint.isort]
+# tests/support.py is imported as a local module (pytest puts tests/ on sys.path).
+known-local-folder = ["support"]

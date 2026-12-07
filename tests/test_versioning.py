@@ -12,10 +12,9 @@ from price_bot.normalizer.estimator import estimate_cost
 from price_bot.normalizer.models import RatingProfile, UsageInput
 from price_bot.normalizer.rating_profile import profile_json_dict
 from price_bot.normalizer.units import BILLING_MONTH_HOURS, GB
-from price_bot.providers import all_fetchers
 from price_bot.publish.artifacts import publish_catalog, validate_manifest
 
-FIXTURE_DIR = Path(__file__).parent / "fixtures" / "providers"
+from support import fixture_profiles, live_fixture_profiles
 
 AWS_CONTRACT_KEYS = {
     "supported",
@@ -32,21 +31,13 @@ AWS_CONTRACT_KEYS = {
 }
 
 
-def fixture_profiles() -> list[RatingProfile]:
-    profiles: list[RatingProfile] = []
-    for fetcher in all_fetchers():
-        payload = (FIXTURE_DIR / fetcher.sources()[0].fixture_name).read_bytes()
-        profiles.extend(fetcher.build_profiles(payload, "test-catalog", "abc123"))
-    return profiles
-
-
 def versioning_json(profile: RatingProfile) -> dict:
     return profile_json_dict(profile)["versioning"]
 
 
 def test_every_profile_has_a_versioning_block() -> None:
     profiles = fixture_profiles()
-    assert len(profiles) == 24
+    assert len(profiles) == 22
     for profile in profiles:
         block = versioning_json(profile)
         assert isinstance(block["supported"], bool), profile.profile_id
@@ -143,7 +134,7 @@ class MemoryStore:
         self.profiles = profiles
         self.published: dict = {}
 
-    def latest_profiles(self, session) -> list[RatingProfile]:
+    def publishable_profiles(self, session) -> list[RatingProfile]:
         return [p.model_copy(deep=True) for p in self.profiles]
 
     def record_publish(self, session, **kwargs) -> None:
@@ -157,11 +148,11 @@ def test_publish_manifest_signature_round_trip_keeps_versioning(
     monkeypatch.setenv("PRICE_BOT_SIGNING_PUBLIC_KEY_PATH", str(tmp_path / "keys" / "ed25519.pub"))
     settings = load_settings()
     out = tmp_path / "public" / "v1"
-    store = MemoryStore(fixture_profiles())
+    store = MemoryStore(live_fixture_profiles())
     manifest = publish_catalog(None, store, out, settings)
     validate_manifest(out / "manifest.json", settings)
-    assert manifest.profile_count == 24
-    assert store.published["profile_count"] == 24
+    assert manifest.profile_count == 22
+    assert store.published["profile_count"] == 22
 
     for ref in manifest.profiles:
         published = json.loads((out / ref.href).read_bytes())

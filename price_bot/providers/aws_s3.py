@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import logging
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 from price_bot.normalizer.models import RatingProfile, VersioningCapability
@@ -17,10 +15,8 @@ from price_bot.normalizer.rating_profile import (
 )
 from price_bot.providers import aws_offer
 from price_bot.providers.aws_offer import (
-    CURATED_FORMAT,
     DEFAULT_REGIONS,
     DOCUMENTED_MINIMUMS,
-    EXTRACT_FORMAT,
     STORAGE_CLASS_DOC_URL,
     RateBand,
     RegionPrices,
@@ -28,85 +24,7 @@ from price_bot.providers.aws_offer import (
 from price_bot.providers.base import FetchResult, ProviderFetcher, SourceDefinition
 from price_bot.scrape.http import PriceBotHttpClient
 
-log = logging.getLogger(__name__)
-
 PRICING_PAGE_URL = "https://aws.amazon.com/s3/pricing/"
-
-# Curated fallback, used when live fetching is disabled or fails. It must equal what
-# aws_offer.extract_region_prices returns for the committed offer fixtures
-# (tests/test_aws_offer.py enforces this), so refresh both together.
-_US_STANDARD_STORAGE = [
-    ["0", "51200", "0.023"],
-    ["51200", "512000", "0.022"],
-    ["512000", None, "0.021"],
-]
-_EGRESS = [
-    ["0", "10240", "0.09"],
-    ["10240", "51200", "0.085"],
-    ["51200", "153600", "0.07"],
-    ["153600", None, "0.05"],
-]
-_US_CLASSES = {
-    "standard": {
-        "storage_gb_month": _US_STANDARD_STORAGE,
-        "put_copy_post_list_1000": "0.005",
-        "get_head_other_1000": "0.0004",
-    },
-    "standard-ia": {
-        "storage_gb_month": [["0", None, "0.0125"]],
-        "put_copy_post_list_1000": "0.01",
-        "get_head_other_1000": "0.001",
-        "retrieval_gb": "0.01",
-    },
-}
-CURATED_PRICES: dict[str, Any] = {
-    "format": CURATED_FORMAT,
-    "retrieved_at": "2026-10-16T23:59:54Z",
-    "source": (
-        "Curated from the AWS Price List Bulk API per-region offer files "
-        "(AmazonS3 version 20261015173540, AWSDataTransfer version 20260916132208)"
-    ),
-    "offers": {
-        "AmazonS3": {
-            "version": "20261015173540",
-            "publication_date": "2026-10-15T17:35:40Z",
-            "url": aws_offer.OFFER_URL_TEMPLATE.format(offer_code="AmazonS3", region="{region}"),
-        },
-        "AWSDataTransfer": {
-            "version": "20260916132208",
-            "publication_date": "2026-09-16T13:22:08Z",
-            "url": aws_offer.OFFER_URL_TEMPLATE.format(
-                offer_code="AWSDataTransfer", region="{region}"
-            ),
-        },
-    },
-    "regions": {
-        "us-east-1": {"classes": _US_CLASSES, "egress_gb": _EGRESS},
-        "us-east-2": {"classes": _US_CLASSES, "egress_gb": _EGRESS},
-        "us-west-2": {"classes": _US_CLASSES, "egress_gb": _EGRESS},
-        "eu-west-1": {"classes": _US_CLASSES, "egress_gb": _EGRESS},
-        "eu-central-1": {
-            "classes": {
-                "standard": {
-                    "storage_gb_month": [
-                        ["0", "51200", "0.0245"],
-                        ["51200", "512000", "0.0235"],
-                        ["512000", None, "0.0225"],
-                    ],
-                    "put_copy_post_list_1000": "0.0054",
-                    "get_head_other_1000": "0.00043",
-                },
-                "standard-ia": {
-                    "storage_gb_month": [["0", None, "0.0135"]],
-                    "put_copy_post_list_1000": "0.01",
-                    "get_head_other_1000": "0.001",
-                    "retrieval_gb": "0.01",
-                },
-            },
-            "egress_gb": _EGRESS,
-        },
-    },
-}
 
 VERSIONING_DOC_URLS = [
     "https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html",
@@ -194,28 +112,16 @@ class AwsS3Fetcher(ProviderFetcher):
             )
         ]
 
-    def curated_payload(self) -> bytes:
-        return stable_json_bytes(CURATED_PRICES)
-
-    def fetch(self, *, live: bool, fixture_dir: Path | None) -> FetchResult:
-        if fixture_dir is not None or not live:
-            return super().fetch(live=False, fixture_dir=fixture_dir)
+    def fetch_live(self) -> FetchResult:
+        # No fallback: a download or extraction failure fails this provider's refresh, and the
+        # latest successful extraction stays published, marked as such.
         source = self.sources()[0]
-        try:
-            payload = stable_json_bytes(self.fetch_live_bundle())
-        except Exception as exc:  # any live failure (network, size, format drift) -> curated
-            log.warning("AWS Price List live extraction failed; using curated table: %s", exc)
-            result = super().fetch(live=False, fixture_dir=None)
-            return FetchResult(
-                source=result.source,
-                payload=result.payload,
-                content_type=result.content_type,
-                metadata={**result.metadata, "live_error": f"{type(exc).__name__}: {exc}"[:500]},
-            )
+        payload = stable_json_bytes(self.fetch_live_bundle())
         return FetchResult(
             source=source,
             payload=payload,
             content_type="application/json",
+            mode="live",
             metadata={
                 "mode": "live",
                 "url": source.url,
@@ -239,9 +145,9 @@ class AwsS3Fetcher(ProviderFetcher):
             client.close()
 
     def build_profiles(self, payload: bytes, catalog_version: str, source_snapshot_sha256: str):
-        data, regions = aws_offer.parse_payload(payload)
+        regions = aws_offer.parse_payload(payload)
         return [
-            self._profile(region_prices, storage_class, data, catalog_version, source_snapshot_sha256)
+            self._profile(region_prices, storage_class, catalog_version, source_snapshot_sha256)
             for region_prices in regions
             for storage_class in sorted(region_prices.classes)
         ]
@@ -250,29 +156,15 @@ class AwsS3Fetcher(ProviderFetcher):
         self,
         region_prices: RegionPrices,
         storage_class: str,
-        data: dict[str, Any],
         catalog_version: str,
         source_snapshot_sha256: str,
     ) -> RatingProfile:
         prices = region_prices.classes[storage_class]
-        payload_format = data.get("format")
-        live = payload_format == EXTRACT_FORMAT
-        if live:
-            source_mode = "live_extract"
-            source = "AWS Price List Bulk API per-region offer files (AmazonS3 + AWSDataTransfer)"
-        elif payload_format == CURATED_FORMAT:
-            source_mode = "curated"
-            source = data["source"]
-        else:
-            source_mode = "legacy"
-            source = "Legacy single-region AWS S3 snapshot"
         minimums = DOCUMENTED_MINIMUMS[storage_class]
         provenance: dict[str, Any] = {
-            "source": source,
-            "source_mode": source_mode,
-            "retrieved_at": data.get("retrieved_at"),
+            "source": "AWS Price List Bulk API per-region offer files (AmazonS3 + AWSDataTransfer)",
             "pricing_page": PRICING_PAGE_URL,
-            "offers": region_prices.offers or data.get("offers", {}),
+            "offers": region_prices.offers,
             "documented_constants": {**minimums, "documentation_url": STORAGE_CLASS_DOC_URL},
             "notes": [
                 "Request rates are converted from the Price List's per-request USD to per-1,000.",
@@ -293,11 +185,9 @@ class AwsS3Fetcher(ProviderFetcher):
             catalog_version=catalog_version,
             source_snapshot_sha256=source_snapshot_sha256,
             confidence_level="high",
-            confidence_score="0.93" if live else "0.86",
+            confidence_score="0.93",
             confidence_reasons=[
-                "prices extracted from official AWS Price List Bulk API offer files"
-                if live
-                else "curated table copied from official AWS Price List Bulk API offer files",
+                "prices extracted from official AWS Price List Bulk API offer files",
                 "minimum storage duration and object size are documented constants",
             ],
             provenance=provenance,

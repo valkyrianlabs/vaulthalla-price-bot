@@ -1,18 +1,40 @@
 from __future__ import annotations
 
+import re
 from decimal import Decimal
 
 from price_bot.normalizer.rating_profile import base_profile, meter, op_map, storage_rule
 from price_bot.providers.base import ProviderFetcher, SourceDefinition
-from price_bot.scrape.parse import decimal_after, require_phrases, text_from_html
+from price_bot.scrape.parse import decimal_after, find_table, flat_text, require_phrases
 
-CURATED = b"""# Storj pricing
-Global Collaboration is $15/TB/month, includes 1X egress, and additional egress is $0.02/GB. Minimum object size is 50KB. No minimum duration.
-Regional Workflows is $10/TB/month, includes 1X egress, and additional egress is $0.01/GB. Minimum object size is 50KB. No minimum duration.
-Active Archive is $6/TB/month and egress is $0.02/GB. Minimum object size is 100KB and minimum duration is 30-day.
-Usage is rounded up to nearest whole GB per tier and usage type. Minimum monthly charge is $5.
-Legacy object storage is $0.004/GB-month. Legacy egress is $0.007/GB. Segment fee is $0.0000088/segment-month with 64MB default segment size. Projects created before Nov 1 2025 retain legacy during transition.
-"""
+# Storj's Simplified pricing (in effect since 2026-07-01) replaced the Tiered (Global
+# Collaboration, Regional Workflows, Active Archive) and Legacy plans for every account without a
+# custom contract; the overview page at /dcs/pricing only links to the per-plan pages.
+PRICING_PAGE_URL = "https://storj.dev/dcs/pricing/simplified"
+TIERS = ("Standard", "Advanced")
+
+OPERATIONS = [
+    "ListObjectsV2",
+    "HeadObject",
+    "GetObject",
+    "PutObject",
+    "CopyObject",
+    "CreateMultipartUpload",
+    "UploadPart",
+    "UploadPartCopy",
+    "CompleteMultipartUpload",
+    "AbortMultipartUpload",
+    "DeleteObject",
+    "LifecycleTransition",
+    "RestoreObject",
+]
+
+
+def _match(pattern: str, cell: str, *, label: str) -> Decimal:
+    match = re.search(pattern, cell, flags=re.IGNORECASE)
+    if not match:
+        raise ValueError(f"Could not parse {label} from {cell!r}")
+    return Decimal(match.group(1).replace(",", ""))
 
 
 class StorjFetcher(ProviderFetcher):
@@ -20,48 +42,58 @@ class StorjFetcher(ProviderFetcher):
     display_name = "Storj"
 
     def sources(self) -> list[SourceDefinition]:
-        return [
-            SourceDefinition(
-                kind="markdown",
-                url="https://docs.storj.io/dcs/pricing",
-                fixture_name="storj.md",
-            )
-        ]
-
-    def curated_payload(self) -> bytes:
-        return CURATED
+        return [SourceDefinition(kind="html", url=PRICING_PAGE_URL, fixture_name="storj.html")]
 
     def build_profiles(self, payload: bytes, catalog_version: str, source_snapshot_sha256: str):
-        text = payload.decode("utf-8", errors="replace")
-        if "<html" in text.lower():
-            text = text_from_html(payload)
-        require_phrases(text, ["Global Collaboration", "Regional Workflows", "Active Archive", "Legacy", "Minimum monthly"])
-        global_tb = decimal_after(r"Global Collaboration is \$([0-9.]+)\s*/?\s*TB/month", text, label="Storj global")
-        global_egress = decimal_after(r"Global Collaboration.*?additional egress is \$([0-9.]+)", text, label="Storj global egress")
-        regional_tb = decimal_after(r"Regional Workflows is \$([0-9.]+)\s*/?\s*TB/month", text, label="Storj regional")
-        regional_egress = decimal_after(r"Regional Workflows.*?additional egress is \$([0-9.]+)", text, label="Storj regional egress")
-        archive_tb = decimal_after(r"Active Archive is \$([0-9.]+)\s*/?\s*TB/month", text, label="Storj archive")
-        archive_egress = decimal_after(r"Active Archive.*?egress is \$([0-9.]+)", text, label="Storj archive egress")
-        legacy_storage = decimal_after(r"Legacy object storage is \$([0-9.]+)", text, label="Storj legacy storage")
-        legacy_egress = decimal_after(r"Legacy egress is \$([0-9.]+)", text, label="Storj legacy egress")
-        segment = decimal_after(r"Segment fee is \$([0-9.]+)", text, label="Storj segment")
-        return [
-            self._tier_profile("global-collaboration", catalog_version, source_snapshot_sha256, global_tb / Decimal("1000"), global_egress, 50000, None, True),
-            self._tier_profile("regional-workflows", catalog_version, source_snapshot_sha256, regional_tb / Decimal("1000"), regional_egress, 50000, None, True),
-            self._tier_profile("active-archive", catalog_version, source_snapshot_sha256, archive_tb / Decimal("1000"), archive_egress, 100000, 30, False),
-            self._legacy(catalog_version, source_snapshot_sha256, legacy_storage, legacy_egress, segment),
-        ]
+        text = flat_text(payload)
+        # Units are decimal ("1 TB = 1,000 GB") and usage is rounded up to whole GB per tier.
+        require_phrases(text, ["Simplified", "1 TB = 1,000 GB", "rounded up to the nearest whole GB"])
+        minimum_monthly = decimal_after(
+            r"\$\s*([0-9.]+)\s*minimum monthly fee", text, label="Storj minimum monthly fee"
+        )
+        table = find_table(payload, list(TIERS), label="Storj")
+        profiles = []
+        for tier in TIERS:
+            label = f"Storj {tier}"
+            storage_tb = _match(
+                r"\$\s*([0-9.]+)\s*/\s*TB\s*/\s*month",
+                table.cell("Storage cost", tier),
+                label=f"{label} storage",
+            )
+            egress_tb = _match(
+                r"\$\s*([0-9.]+)\s*/\s*TB\b", table.cell("Egress cost", tier), label=f"{label} egress"
+            )
+            min_days = int(
+                _match(r"([0-9]+)\s*days", table.cell("Minimum storage duration", tier), label=f"{label} duration")
+            )
+            min_object_kb = _match(
+                r"([0-9]+)\s*kB", table.cell("Minimum object size", tier), label=f"{label} minimum object"
+            )
+            profiles.append(
+                self._profile(
+                    tier.lower(),
+                    catalog_version,
+                    source_snapshot_sha256,
+                    storage_gb_rate=storage_tb / Decimal("1000"),
+                    egress_gb_rate=egress_tb / Decimal("1000"),
+                    min_days=min_days,
+                    min_object_bytes=int(min_object_kb * 1000),
+                    minimum_monthly=minimum_monthly,
+                )
+            )
+        return profiles
 
-    def _tier_profile(
+    def _profile(
         self,
         storage_class: str,
         catalog_version: str,
         source_snapshot_sha256: str,
+        *,
         storage_gb_rate: Decimal,
-        egress_rate: Decimal,
+        egress_gb_rate: Decimal,
+        min_days: int,
         min_object_bytes: int,
-        min_days: int | None,
-        included_egress: bool,
+        minimum_monthly: Decimal,
     ):
         profile = base_profile(
             provider_id=self.provider_key,
@@ -72,8 +104,11 @@ class StorjFetcher(ProviderFetcher):
             source_snapshot_sha256=source_snapshot_sha256,
             confidence_level="high",
             confidence_score="0.88",
-            confidence_reasons=["official docs parser sentinels passed"],
-            provenance={"source": "Storj pricing docs", "minimum_monthly_usd": "5"},
+            confidence_reasons=["official Simplified pricing page table parsed"],
+            provenance={
+                "source": "Storj Simplified pricing docs",
+                "minimum_monthly_usd": str(minimum_monthly),
+            },
         )
         profile.meters = {
             "storage": meter(
@@ -89,72 +124,13 @@ class StorjFetcher(ProviderFetcher):
                 "egress",
                 "egress_bytes",
                 "byte",
-                str(egress_rate),
+                str(egress_gb_rate),
                 "gb",
                 billing_unit="gb",
                 rounding_rule="ceil_to_gb",
-                rules={"included_egress_multiple_of_storage": "1"} if included_egress else {},
             ),
             "free_operations": meter("free_operations", "request", "operation", "0", "operation"),
         }
-        profile.operation_map = {key: op_map("free_operations") for key in [
-            "ListObjectsV2",
-            "HeadObject",
-            "GetObject",
-            "PutObject",
-            "CopyObject",
-            "CreateMultipartUpload",
-            "UploadPart",
-            "UploadPartCopy",
-            "CompleteMultipartUpload",
-            "AbortMultipartUpload",
-            "DeleteObject",
-            "LifecycleTransition",
-            "RestoreObject",
-        ]}
+        profile.operation_map = {key: op_map("free_operations") for key in OPERATIONS}
         profile.storage_rules = [storage_rule(min_days=min_days, min_object_bytes=min_object_bytes)]
-        return profile
-
-    def _legacy(
-        self,
-        catalog_version: str,
-        source_snapshot_sha256: str,
-        storage: Decimal,
-        egress: Decimal,
-        segment: Decimal,
-    ):
-        profile = base_profile(
-            provider_id=self.provider_key,
-            display_name=self.display_name,
-            region="global",
-            storage_class="legacy",
-            catalog_version=catalog_version,
-            source_snapshot_sha256=source_snapshot_sha256,
-            confidence_level="medium-high",
-            confidence_score="0.82",
-            confidence_reasons=["official legacy pricing parser sentinels passed"],
-            provenance={"source": "Storj legacy pricing docs", "default_segment_size_bytes": 67108864},
-        )
-        profile.meters = {
-            "storage": meter("storage", "storage_byte_hours", "byte_hour", str(storage), "gb_month", billing_unit="gb_month"),
-            "egress": meter("egress", "egress_bytes", "byte", str(egress), "gb", billing_unit="gb"),
-            "segment": meter("segment", "object_count_hours", "object_hour", str(segment), "segment_month", billing_unit="segment_month"),
-            "free_operations": meter("free_operations", "request", "operation", "0", "operation"),
-        }
-        profile.operation_map = {key: op_map("free_operations") for key in [
-            "ListObjectsV2",
-            "HeadObject",
-            "GetObject",
-            "PutObject",
-            "CopyObject",
-            "CreateMultipartUpload",
-            "UploadPart",
-            "UploadPartCopy",
-            "CompleteMultipartUpload",
-            "AbortMultipartUpload",
-            "DeleteObject",
-            "LifecycleTransition",
-            "RestoreObject",
-        ]}
-        profile.storage_rules = [storage_rule(min_object_bytes=50000)]
         return profile

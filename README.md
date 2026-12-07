@@ -26,16 +26,69 @@ PRICE_BOT_LIVE=0
 ```bash
 price-bot db init
 price-bot sources list
-price-bot refresh --fixture-dir tests/fixtures/providers
+price-bot refresh --live
 price-bot normalize
 price-bot publish --out public/v1
 price-bot mirror-artifacts --out public-mirror/v1
 price-bot validate public/v1/manifest.json
+price-bot check-sources --fixture-dir tests/fixtures/providers
+price-bot check-sources --live --provider wasabi
 price-bot estimate --profile tests/fixtures/profiles/r2-standard.json --usage tests/fixtures/usage/r2-standard-free-tier.json
 price-bot serve --host 127.0.0.1 --port 8080
 ```
 
-Live provider fetching is disabled unless `--live` is passed or `PRICE_BOT_LIVE=1`.
+- `refresh` fetches every provider's live pricing source, parses it and stores the profiles. It makes
+  network requests, so it runs only with `--live` or `PRICE_BOT_LIVE=1`; without either it exits 2 and
+  does nothing. There is no offline refresh: published rates only ever come from a live fetch. A
+  provider whose fetch or parse fails is reported, recorded and skipped, and `refresh` exits 1 after
+  storing the others.
+- `normalize` re-derives profiles from each provider's latest successful live fetch, without
+  requests, keeping that fetch's time.
+- `check-sources` parses each provider's source (`--live`) or committed fixture (`--fixture-dir`) and
+  prints the rates read. It never touches the database, so it is the way to test a parser or
+  diagnose a failing source.
+
+Run `refresh --live` and then `publish` once a day, and run `publish` even when `refresh` exits 1
+(for example `price-bot refresh --live; price-bot publish --out public/v1`): publishing is what moves
+`expires_at` forward and records failing sources in the artifacts.
+
+## Where rates come from
+
+The bot has no built-in prices. Every published profile records its origin in `provenance.source_mode`:
+
+| `source_mode` | Meaning | Stored and published |
+| --- | --- | --- |
+| `live` | Read from a fetch of the provider's own pricing source | yes |
+| `manual` | Self-hosted or operator-defined storage (MinIO, Ceph, Other): no public price list exists, so nothing is fetched and the profile has no meters (`manual_required: true`) | yes |
+| `fixture` | Parsed from a committed test fixture by `check-sources --fixture-dir` | never |
+
+`publish` takes, per provider, every profile of its latest successful refresh, and refuses any profile
+whose `source_mode` is not `live` or `manual`. A provider that has never been fetched successfully
+publishes no profile at all. A storage class the provider stops listing disappears at its next
+successful refresh instead of being republished forever.
+
+## Freshness, fallback and expiry
+
+When a provider's fetch or parse fails, its latest successful profiles stay published, marked:
+
+| Field | Meaning |
+| --- | --- |
+| `effective_at`, `provenance.retrieved_at` | When the rates were fetched from the provider's source |
+| `provenance.source_url` | What was fetched |
+| `provenance.latest_attempt.status` | `succeeded` or `failed`: the outcome of the most recent live attempt |
+| `provenance.latest_attempt.attempted_at` | When that attempt ran |
+| `provenance.latest_attempt.failing_since` | While failing: the first of the consecutive failed attempts |
+| `provenance.latest_attempt.error` | While failing: the latest error (exception type and message) |
+| `confidence.unknowns[0]` | While failing: a sentence naming the provider, `failing_since` and `retrieved_at`. Vaulthalla copies profile unknowns into every estimate it makes, so the warning reaches users without a server change. |
+
+Manual profiles carry none of these (nothing is fetched).
+
+`expires_at` (on every profile and its manifest entry) is the publish time plus 72 hours
+(`ARTIFACT_TTL` in `price_bot/publish/freshness.py`). Publishing is daily, so 72 hours tolerates two
+missed or failed runs. A consumer still holding an artifact after its `expires_at` knows the bot has
+stopped publishing, which a failing source alone never causes: a live bot with a broken source keeps
+publishing, with `latest_attempt.status: failed`. The database never stores `expires_at`. Only
+`publish` sets it.
 
 ## Deployment
 
@@ -119,21 +172,26 @@ The mirror contains `manifest.json`, detached signatures, `profiles/**`, `schema
 
 Vaulthalla may configure this static mirror as a fallback artifact base URL. The mirror host is only a transport fallback: detached signatures verified against Vaulthalla's pinned/configured public key remain the trust source, not GitHub, release assets, or the static file host.
 
-One deployment pattern is a scheduled GitHub Actions workflow that runs fixture/live refresh with secrets, publishes artifacts, validates the manifest, then commits only public artifacts or uploads them as release assets. Keep signing private keys in Actions secrets and write only public artifacts plus the optional public key to the repository or release.
+One deployment pattern is a scheduled GitHub Actions workflow that runs a live refresh with secrets, publishes artifacts, validates the manifest, then commits only public artifacts or uploads them as release assets. Keep signing private keys in Actions secrets and write only public artifacts plus the optional public key to the repository or release.
 
 ## Provider coverage
 
-| Provider | Source preference | Prototype coverage |
+| Provider | Source | Profiles |
 | --- | --- | --- |
-| AWS S3 | Official AWS Price List Bulk API per-region offer files | STANDARD and STANDARD_IA in us-east-1, us-east-2, us-west-2, eu-west-1, eu-central-1 (live extraction, curated fallback) |
-| Cloudflare R2 | Official docs markdown, HTML fallback | Standard and Infrequent Access |
-| Wasabi | Official pricing HTML | Pay-as-you-go storage-only |
-| Backblaze B2 | Official pricing HTML | Pay-as-you-go and Overdrive |
-| DigitalOcean Spaces | Official docs markdown, HTML fallback | Standard Spaces and Cold Storage |
-| Storj | Official docs pricing pages | Current tiers and legacy profile |
-| MinIO | Official product/pricing pages | Manual-required self-host profile |
-| Ceph | Official RGW docs | Manual-required self-host profile |
-| Other | Operator supplied | Manual-required profile |
+| AWS S3 | AWS Price List Bulk API per-region offer files | `standard`, `standard-ia` in us-east-1, us-east-2, us-west-2, eu-west-1, eu-central-1 |
+| Cloudflare R2 | [Pricing docs](https://developers.cloudflare.com/r2/platform/pricing/) (served as Markdown), pricing table | `global/standard`, `global/infrequent-access` |
+| Wasabi | [Pricing page](https://wasabi.com/pricing): Pay as You Go plan card and comparison table, which must agree | `global/pay-as-you-go` (90-day minimum duration, 1 TB monthly minimum as `minimum_monthly_usd`) |
+| Backblaze B2 | [Pricing page](https://www.backblaze.com/cloud-storage/pricing) | `global/standard`, `global/overdrive` |
+| DigitalOcean Spaces | [Pricing docs](https://docs.digitalocean.com/products/spaces/details/pricing/index.html.md) (Markdown) | `global/standard`, `global/cold` |
+| Storj | [Simplified pricing page](https://storj.dev/dcs/pricing/simplified), tier table | `global/standard`, `global/advanced` (the Tiered and Legacy plans ended 2026-07-01) |
+| MinIO | none: self-hosted software | `operator/manual`, no meters |
+| Ceph | none: self-hosted software | `operator/manual`, no meters |
+| Other | none: operator supplied | `operator/manual`, no meters |
+
+Each parser fails loudly (and the provider keeps its latest successful profiles) when a figure it reads
+is missing, stated twice with different values, or in an unexpected unit. Fixtures under
+`tests/fixtures/providers/` are excerpts of the pages as served, with their original markup, so a test
+breaks the way a live page would; refresh them from a live fetch when a provider changes its page.
 
 ## AWS S3 live extraction
 
@@ -169,13 +227,11 @@ Price List; they are documented constants (`DOCUMENTED_MINIMUMS`, citing the
 [storage class guide](https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html)).
 GLACIER_IR is not published: its request and retrieval SKUs are missing from most regional offers.
 
-Live fetching runs only with `--live` or `PRICE_BOT_LIVE=1`. If any download or extraction fails, refresh
-falls back to `CURATED_PRICES` in `aws_s3.py` and records the error in the fetch metadata. The curated table
-must equal the live extraction of the committed fixtures (`tests/fixtures/providers/aws_s3.json`,
-`tests/fixtures/aws_offers/`); `tests/test_aws_offer.py` enforces this. When AWS changes prices, regenerate
-the fixtures from a live fetch and update the curated table and its offer versions and `retrieved_at` together.
-Profile `provenance` records `source_mode` (`live_extract`, `curated` or `legacy`), `retrieved_at`, offer
-versions and URLs, and the SKUs used.
+If any download or extraction fails, the AWS refresh fails like any other provider's: the latest
+successful extraction stays published, marked as failing. There is no fallback table.
+`tests/test_aws_offer.py` checks the committed fixtures (`tests/fixtures/providers/aws_s3.json`,
+`tests/fixtures/aws_offers/`) extract to the expected prices; regenerate them from a live fetch when AWS
+changes prices. Profile `provenance` records the offer versions and URLs and the SKUs used.
 
 Meters keep the published shape (`storage`, `request_write`, `request_read`, `egress`, `free_operations`, plus
 `retrieval` for IA). Storage and egress now carry every Price List tier; estimators price the first tier. The
@@ -242,6 +298,10 @@ breakdown line. Otherwise it is reported in `unknowns` and not priced. Inputs wi
 make test                      # ruff + pytest; DB-backed tests skip without DATABASE_URL
 DATABASE_URL=postgresql+psycopg://user:pw@127.0.0.1/throwaway make test
 ```
+
+Tests never touch the network. Refresh and publish tests run the real CLI against a throwaway SQLite file,
+with a fake web (`tests/support.py`) serving the real-page fixtures at each provider's URL through the
+real fetch code, so source failures, the latest-successful fallback and expiry are exercised end to end.
 
 Under pytest `.env` is never loaded (`tests/conftest.py`), so DB-backed tests run only against an explicitly
 exported `DATABASE_URL`. Point it at a throwaway database, never the shared service database. CI

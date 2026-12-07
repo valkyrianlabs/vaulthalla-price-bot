@@ -38,7 +38,7 @@ def sources_list() -> None:
             table.add_row(
                 fetcher.provider_key,
                 source.kind,
-                source.url or "curated",
+                source.url or "none (no public price list)",
                 source.fixture_name or "-",
             )
     console.print(table)
@@ -48,37 +48,54 @@ def sources_list() -> None:
 def refresh(
     provider: Annotated[str | None, typer.Option(help="Provider key to refresh.")] = None,
     live: Annotated[bool, typer.Option(help="Allow live provider requests.")] = False,
-    fixture_dir: Annotated[
-        Path | None, typer.Option(help="Directory containing provider fixture payloads.")
-    ] = None,
 ) -> None:
+    """Fetch every provider's live pricing source, parse it and store its profiles."""
     from price_bot.db.store import Store
     from price_bot.providers import selected_fetchers
     from price_bot.providers.base import make_catalog_version
 
     settings = load_settings()
+    if not (live or settings.live_enabled):
+        # There is no offline refresh: published rates only ever come from a live fetch.
+        console.print(
+            "[red]refresh fetches the providers' live pricing sources: pass --live or set "
+            "PRICE_BOT_LIVE=1.[/red] To test parsers offline, use "
+            "`price-bot check-sources --fixture-dir tests/fixtures/providers`."
+        )
+        raise typer.Exit(code=2)
     store = Store.from_settings(settings)
     catalog_version = make_catalog_version()
-    allow_live = live or settings.live_enabled
 
     failed: list[str] = []
     with store.session() as session:
         store.seed_provider_sources(session)
         for fetcher in selected_fetchers(provider):
+            if not fetcher.requires_fetch:
+                with session.begin_nested():
+                    profiles = fetcher.manual_profiles(catalog_version)
+                    store.upsert_profiles(session, profiles)
+                console.print(
+                    f"[green]{fetcher.provider_key}[/green]: no public price list; "
+                    f"{len(profiles)} manual profile(s)"
+                )
+                continue
             # One provider's broken source (a pricing page that changed shape, a network error)
-            # must not keep the others from refreshing: each provider runs in its own savepoint,
-            # and a failure keeps that provider's previous profiles.
+            # must not keep the others from refreshing: each provider runs in its own savepoint.
+            # A failure is recorded, and the provider's latest successful profiles stay published,
+            # marked with the failure (publish/freshness.py).
             try:
                 with session.begin_nested():
-                    result = fetcher.fetch(live=allow_live, fixture_dir=fixture_dir)
+                    result = fetcher.fetch_live()
                     snapshot = store.record_fetch_result(session, fetcher, result, settings.raw_dir)
-                    profiles = fetcher.build_profiles(result.payload, catalog_version, snapshot.sha256)
+                    profiles = fetcher.profiles_from(result, catalog_version, snapshot.sha256)
                     store.upsert_profiles(session, profiles)
             except Exception as exc:  # noqa: BLE001 -- reported per provider, exit status below
+                error = f"{type(exc).__name__}: {exc}"
+                store.record_fetch_failure(session, fetcher, error)
                 failed.append(fetcher.provider_key)
                 console.print(
-                    f"[red]{fetcher.provider_key}[/red]: refresh failed, previous profiles kept: "
-                    f"{type(exc).__name__}: {exc}"
+                    f"[red]{fetcher.provider_key}[/red]: refresh failed, latest successful "
+                    f"profiles kept: {error}"
                 )
                 continue
             console.print(
@@ -91,13 +108,51 @@ def refresh(
         raise typer.Exit(code=1)
 
 
+@app.command("check-sources")
+def check_sources(
+    provider: Annotated[str | None, typer.Option(help="Provider key to check.")] = None,
+    live: Annotated[bool, typer.Option(help="Fetch the providers' live sources.")] = False,
+    fixture_dir: Annotated[
+        Path | None, typer.Option(help="Parse committed fixtures instead of fetching.")
+    ] = None,
+) -> None:
+    """Parse each provider's source and print the rates read. Never touches the database."""
+    from price_bot.normalizer.rating_profile import profile_json_dict
+    from price_bot.providers import selected_fetchers
+
+    if (fixture_dir is None) == (not live):
+        raise typer.BadParameter("pass exactly one of --live or --fixture-dir")
+    failed: list[str] = []
+    for fetcher in selected_fetchers(provider):
+        if not fetcher.requires_fetch:
+            continue
+        try:
+            result = fetcher.load_fixture(fixture_dir) if fixture_dir else fetcher.fetch_live()
+            profiles = fetcher.profiles_from(result, "check", "check")
+        except Exception as exc:  # noqa: BLE001 -- reported per provider, exit status below
+            failed.append(fetcher.provider_key)
+            console.print(f"[red]{fetcher.provider_key}[/red]: {type(exc).__name__}: {exc}")
+            continue
+        for profile in profiles:
+            meters = profile_json_dict(profile)["meters"]
+            rates = ", ".join(
+                f"{key}={item['tiers'][0]['rate']}/{item['tiers'][0]['rate_unit']}"
+                for key, item in sorted(meters.items())
+            )
+            console.print(f"[green]{profile.profile_id}[/green] ({result.mode}): {rates}")
+    if failed:
+        console.print(f"[red]Parse failed for: {', '.join(failed)}[/red]")
+        raise typer.Exit(code=1)
+
+
 @app.command()
 def normalize(
     provider: Annotated[str | None, typer.Option(help="Provider key to normalize.")] = None,
 ) -> None:
-    from price_bot.db.store import Store
+    """Re-derive profiles from each provider's latest successful live fetch (no requests)."""
+    from price_bot.db.store import Store, iso_utc
     from price_bot.providers import selected_fetchers
-    from price_bot.providers.base import make_catalog_version
+    from price_bot.providers.base import FetchResult, make_catalog_version
 
     settings = load_settings()
     store = Store.from_settings(settings)
@@ -105,11 +160,25 @@ def normalize(
 
     with store.session() as session:
         for fetcher in selected_fetchers(provider):
-            snapshot = store.latest_snapshot(session, fetcher.provider_key)
-            if snapshot is None:
-                raise typer.BadParameter(f"No raw snapshot found for {fetcher.provider_key}")
-            payload = store.read_snapshot_payload(snapshot.blob_uri)
-            profiles = fetcher.build_profiles(payload, catalog_version, snapshot.sha256)
+            if not fetcher.requires_fetch:
+                profiles = fetcher.manual_profiles(catalog_version)
+            else:
+                run = store.latest_successful_fetch(session, fetcher.provider_key)
+                if run is None or not run.raw_blob_uri:
+                    console.print(
+                        f"[yellow]{fetcher.provider_key}[/yellow]: no successful live fetch stored; "
+                        "nothing to normalize"
+                    )
+                    continue
+                source = fetcher.sources()[0]
+                result = FetchResult(
+                    source=source,
+                    payload=store.read_snapshot_payload(run.raw_blob_uri),
+                    content_type=None,
+                    mode="live",
+                    fetched_at=iso_utc(run.finished_at),
+                )
+                profiles = fetcher.profiles_from(result, catalog_version, run.raw_sha256)
             store.upsert_profiles(session, profiles)
             console.print(f"[green]{fetcher.provider_key}[/green]: normalized {len(profiles)} profile(s)")
         session.commit()

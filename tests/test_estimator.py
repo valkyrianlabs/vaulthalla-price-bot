@@ -6,21 +6,16 @@ from pathlib import Path
 from price_bot.normalizer.estimator import estimate_cost, estimate_from_files
 from price_bot.normalizer.models import EstimateOptions, RatingProfile, UsageInput
 from price_bot.normalizer.units import BILLING_MONTH_HOURS, GB, GIB, TB
-from price_bot.providers import all_fetchers
 
-FIXTURE_DIR = Path(__file__).parent / "fixtures" / "providers"
+from support import fixture_profiles
 
 
 def profile(provider_key: str, storage_class: str, region: str | None = None) -> RatingProfile:
-    fetcher = next(item for item in all_fetchers() if item.provider_key == provider_key)
-    source = fetcher.sources()[0]
-    profiles = fetcher.build_profiles(
-        (FIXTURE_DIR / source.fixture_name).read_bytes(), "test-catalog", "abc123"
-    )
     return next(
         item
-        for item in profiles
-        if item.scope.storage_class == storage_class
+        for item in fixture_profiles()
+        if item.provider.id == provider_key
+        and item.scope.storage_class == storage_class
         and (region is None or item.scope.region == region)
     )
 
@@ -153,34 +148,40 @@ def test_digitalocean_cold_128kib_min_retrieval() -> None:
     assert retrieval.cost == Decimal("0.000001220703125")
 
 
-def test_storj_global_one_x_egress_included() -> None:
+def test_storj_standard_bills_egress_with_no_included_allowance() -> None:
+    # Simplified pricing: $7/TB stored and $7/TB egress, no egress included with storage.
     result = estimate_cost(
-        profile("storj", "global-collaboration"),
+        profile("storj", "standard"),
         UsageInput(
-            storage_byte_hours={"global-collaboration": Decimal("1000") * GB * BILLING_MONTH_HOURS},
+            storage_byte_hours={"standard": Decimal("1000") * GB * BILLING_MONTH_HOURS},
             egress_bytes=Decimal("1000") * GB,
         ),
     )
     egress = next(item for item in result.breakdown if item.meter_key == "egress")
-    assert egress.cost == Decimal("0")
-    assert result.estimated_cost == Decimal("15.00000000")
+    assert egress.cost == Decimal("7.000")
+    assert result.estimated_cost == Decimal("14.00000000")
 
 
-def test_storj_archive_minimum_duration_penalty() -> None:
+def test_storj_minimum_duration_penalty_and_monthly_minimum() -> None:
     result = estimate_cost(
-        profile("storj", "active-archive"),
-        UsageInput(early_delete_gb_days={"active-archive": Decimal("30")}),
+        profile("storj", "advanced"),
+        UsageInput(early_delete_gb_days={"advanced": Decimal("30")}),
     )
     assert any(item.meter_key == "minimum_duration_penalty" for item in result.breakdown)
     assert result.estimated_cost == Decimal("5.00000000")
 
 
-def test_wasabi_storage_only() -> None:
-    result = estimate_cost(
+def test_wasabi_storage_only_with_one_tb_monthly_minimum() -> None:
+    two_tb = estimate_cost(
         profile("wasabi", "pay-as-you-go"),
         UsageInput(storage_byte_hours={"pay-as-you-go": Decimal("2") * TB * BILLING_MONTH_HOURS}),
     )
-    assert result.estimated_cost == Decimal("13.98000000")
+    assert two_tb.estimated_cost == Decimal("15.98000000")
+    half_tb = estimate_cost(
+        profile("wasabi", "pay-as-you-go"),
+        UsageInput(storage_byte_hours={"pay-as-you-go": Decimal("0.5") * TB * BILLING_MONTH_HOURS}),
+    )
+    assert half_tb.estimated_cost == Decimal("7.99000000")
 
 
 def test_aws_s3_basic_standard_request_storage_fixture() -> None:
