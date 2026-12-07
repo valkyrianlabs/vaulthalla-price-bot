@@ -45,6 +45,7 @@ inc = include_directories('include')
 # Models, exact decimal, stable JSON (later: refresh and fallback, state store, publish/sign/validate).
 pricebot_core_lib = static_library('pricebot_core',
   files(
+    'src/core/decimal.cpp',
     'src/core/json.cpp',
     'src/core/version.cpp',
   ),

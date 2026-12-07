@@ -4,6 +4,7 @@
 # tests/goldens/ are Python reference output (tests/goldens/regenerate.py writes them).
 pricebot_tests = executable('pricebot-tests',
   files(
+    'test_decimal.cpp',
     'test_dependencies.cpp',
     'test_json.cpp',
   ),
