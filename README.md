@@ -347,11 +347,20 @@ source failed, so `expires_at` keeps moving while it runs. Each publish is writt
 newest three are kept), so a reader never sees a manifest that disagrees with its signature. `<public>/health.json`
 (format in `include/pricebot/daemon.hpp`) reports the contract, version, commit and `pid`, `started_at`, `updated_at`,
 `last_refresh_at`, `last_publish_at`, `expires_at`, `next_refresh_at`, an overall `status` (`starting` before anything
-is served, `ok`, `degraded` while some source fails, `failing` when nothing could be published) and each provider's status, `retrieved_at` and `failing_since`. Refresh,
+is served, `ok`, `degraded` while some source fails, `failing` when nothing could be published), each provider's status, `retrieved_at` and `failing_since`, and the `sandbox` in force. Refresh,
 fallback, freshness and expiry follow the sections above, with no database: each provider's latest successful profiles,
 fetch time, payload and latest attempt live in `state/<provider>.json` (format in `include/pricebot/state.hpp`),
 replaced atomically. Only the compiled-in source URLs are ever fetched. The AWS offers are trimmed by a streaming pass
 (`include/pricebot/aws_offers.hpp`) that never holds a raw offer file in memory.
+
+`run`, `refresh` and `check-sources` confine themselves before their first request (Linux only; normative text in
+`docs/runtime-contract.md`, "Confinement"; code in `include/pricebot/host/sandbox.hpp`): `PR_SET_NO_NEW_PRIVS`, a
+Landlock ruleset that allows writing only beneath the state, public and `TMPDIR` directories and reading only the
+resolver files and CA certificates besides (on kernels with Landlock ABI 4, Linux 6.7 and later, also TCP connect only
+to ports 443 and 53), and a seccomp filter that refuses exec, new processes, namespaces, unix sockets and anything
+touching other processes. A command that cannot confine itself fetches nothing: `run` exits 77, the others 1. Builds
+for other systems report `"sandbox":"none"` in `contract` and cannot run these commands. Under systemd, the unit's own
+`SystemCallFilter=` must allow `@sandbox` (both shipped units do).
 
 `publish` writes what the Python publisher writes, byte for byte for the same state and clock (signatures too), less
 two parts the server never reads: `catalog/full.json.zst` (and the manifest's `full_catalog`) and `schemas/` (and the

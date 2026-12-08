@@ -4,6 +4,7 @@
 #include "goldens.hpp"
 #include "pricebot/cli.hpp"
 #include "pricebot/clock.hpp"
+#include "pricebot/host/sandbox.hpp"
 #include "pricebot/json.hpp"
 #include "pricebot/sources.hpp"
 #include "pricebot/stop.hpp"
@@ -181,7 +182,14 @@ struct CliResult {
     std::string err;
 };
 
+// What the fake confinement reports by default: everything in force, as on a current kernel.
+inline host::sandbox::Report confined_report() {
+    return {.landlock_abi = 4, .filesystem = true, .network = true, .seccomp = true, .detail = ""};
+}
+
 // The command line, in process, against a temporary state directory, the TEST key, the fake web and the fake clock.
+// Confinement is a fake: it records each policy and returns `confinement` (the real one is tested in test_sandbox.cpp,
+// in a child process).
 class Bot {
 public:
     explicit Bot(const TempDir& dir) : dir_(dir) {
@@ -204,9 +212,18 @@ public:
             .scratch_dir = dir_ / "scratch",
             .stop = &stop,
             .random_unit = [this] { return random_unit; },
+            .confine = confine(),
         };
         const int code = cli::run(args, environment, out, err, services);
         return {code, out.str(), err.str()};
+    }
+
+    // The fake confinement, for a test that builds its own cli::Services.
+    std::function<host::sandbox::Report(const host::sandbox::Policy&)> confine() {
+        return [this](const host::sandbox::Policy& policy) {
+            policies.push_back(policy);
+            return confinement;
+        };
     }
 
     FakeWeb web;
@@ -214,6 +231,8 @@ public:
     StopSignal stop;
     double random_unit{0.5};  // the jitter's draw: 0.5 is no jitter at all
     cli::Environment environment;
+    host::sandbox::Report confinement{confined_report()};
+    std::vector<host::sandbox::Policy> policies;  // every policy a command confined itself to, in order
 
 private:
     const TempDir& dir_;

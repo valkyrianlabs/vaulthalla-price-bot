@@ -23,8 +23,9 @@ Group=vaulthalla-price-bot
 ExecStart=/usr/bin/vaulthalla-price-bot run
 Restart=always
 RestartSec=30
-# Usage (64) and configuration (78) errors: a restart cannot help (docs/runtime-contract.md).
-RestartPreventExitStatus=64 78
+# Usage (64) and configuration (78) errors, and a host where it cannot confine itself (77): a restart cannot help
+# (docs/runtime-contract.md).
+RestartPreventExitStatus=64 77 78
 # SIGTERM stops it between providers or mid-wait; a download in progress is abandoned at its next chunk.
 TimeoutStopSec=60
 
@@ -69,6 +70,10 @@ RemoveIPC=yes
 KeyringMode=private
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
+# The bot confines itself further before its first request (Landlock and its own seccomp filter; docs/runtime-contract.md
+# "Confinement"): landlock_create_ruleset, landlock_add_rule, landlock_restrict_self and seccomp, which @system-service
+# leaves out. Without them it exits 77.
+SystemCallFilter=@sandbox
 SystemCallFilter=~@privileged @resources
 SystemCallErrorNumber=EPERM
 # A live refresh peaks near 20 MB (the AWS offers are trimmed while streaming from files in state/scratch, never held in

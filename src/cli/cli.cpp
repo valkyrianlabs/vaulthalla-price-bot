@@ -6,6 +6,7 @@
 #include "pricebot/daemon.hpp"
 #include "pricebot/files.hpp"
 #include "pricebot/host/openssl_signing.hpp"
+#include "pricebot/host/sandbox.hpp"
 #include "pricebot/parse/providers.hpp"
 #include "pricebot/publish.hpp"
 #include "pricebot/refresh.hpp"
@@ -65,6 +66,12 @@ public:
 
 // The environment or a key is unusable: `run` exits kConfig, other commands 1.
 class ConfigError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+// The command cannot confine itself (host/sandbox.hpp) and must make no request: `run` exits kCannotConfine, the others 1.
+class CannotConfine : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
@@ -177,6 +184,23 @@ std::filesystem::path scratch_of(const Services& services, const Settings& setti
     return out;
 }
 
+// Confines the process to the bot's own directories plus what HTTPS and name resolution read (host/sandbox.hpp), or
+// throws CannotConfine. Every directory must exist already.
+host::sandbox::Report confine(const Services& services, const host::sandbox::Directories& directories) {
+    if (!services.confine) throw CannotConfine("cannot confine itself: this build has no confinement; nothing was fetched");
+    const host::sandbox::Report report = services.confine(host::sandbox::build_policy(directories, host::sandbox::host_facts()));
+    if (!report.confined())
+        throw CannotConfine("cannot confine itself (" + std::string(host::sandbox::kKind) + "): " + report.detail +
+                            "; nothing was fetched");
+    return report;
+}
+
+std::string describe(const host::sandbox::Report& report) {
+    return "Landlock ABI " + std::to_string(report.landlock_abi) +
+           (report.network ? " (files and TCP)" : " (files only: this kernel has no Landlock TCP rules)") +
+           ", seccomp filter on";
+}
+
 std::string version_line() {
     std::string line = "vaulthalla-price-bot " + std::string(version());
     if (!commit().empty()) line += " (commit " + std::string(commit()) + ")";
@@ -241,12 +265,13 @@ int refresh_command(const std::vector<std::string>& args, const Settings& settin
     if (provider && !coverage.covers(*provider))
         throw std::invalid_argument("provider '" + *provider + "' is not covered by PRICE_BOT_PROVIDERS");
     const daemon::InstanceLock lock(settings.state_dir);
+    const std::filesystem::path scratch = scratch_of(services, settings);
+    (void)confine(services, {.read_write = {settings.state_dir, scratch}, .read_only = {}});
     const parse::InProcessParser parser;
     FileStateStore state(settings.state_dir);
     const std::unique_ptr<Transport> transport = services.transport();
     const RefreshReport report =
-        refresh({*transport, parser, state, clock_of(services), scratch_of(services, settings)},
-                {.provider = provider, .coverage = coverage});
+        refresh({*transport, parser, state, clock_of(services), scratch}, {.provider = provider, .coverage = coverage});
     for (const ProviderRefresh& p : report.providers) {
         if (!p.state_problem.empty()) err << "warning: " << p.state_problem << '\n';
         switch (p.outcome) {
@@ -319,6 +344,17 @@ int check_sources_command(const std::vector<std::string>& args, const Settings& 
     const bool live = options.flags.contains("--live");
     if (fixture_dir.has_value() == live) throw UsageError("pass exactly one of --live or --fixture-dir");
     const std::vector<std::string> providers = selected_providers(value(options, "--provider"));
+    // Confined like refresh: --live reaches the network and writes AWS downloads to the scratch directory; a fixture
+    // directory is only read.
+    std::filesystem::path scratch;
+    if (fixture_dir) {
+        std::error_code ec;
+        if (!std::filesystem::is_directory(*fixture_dir, ec)) throw ConfigError("no fixture directory " + *fixture_dir);
+        (void)confine(services, {.read_write = {}, .read_only = {*fixture_dir}});
+    } else {
+        scratch = scratch_of(services, settings);
+        (void)confine(services, {.read_write = {scratch}, .read_only = {}});
+    }
     const parse::InProcessParser parser;
     const Clock& clock = clock_of(services);
     std::unique_ptr<Transport> transport;
@@ -334,7 +370,7 @@ int check_sources_command(const std::vector<std::string>& args, const Settings& 
                 if (!transport) transport = services.transport();
                 if (source.kind == sources::Kind::aws_offers) {
                     const ParseInputs check{iso_utc(clock.now()), "check", "check"};
-                    payload = aws::fetch_bundle(*transport, clock, scratch_of(services, settings), iso_utc(clock.now()),
+                    payload = aws::fetch_bundle(*transport, clock, scratch, iso_utc(clock.now()),
                                                 [&](std::string_view, std::string_view snapshot) {
                                                     (void)parser.parse(key, snapshot, check);
                                                 });
@@ -404,6 +440,13 @@ int run_command(const std::vector<std::string>& args, const Settings& settings, 
     const host::OpenSslSigner signer = load_signer(settings);
     const host::OpenSslVerifier verifier = host::OpenSslVerifier::from_pem(signer.public_key_pem());
     const daemon::InstanceLock lock(settings.state_dir);
+    const std::filesystem::path scratch = scratch_of(services, settings);
+    std::filesystem::create_directories(settings.public_dir);
+    // Before the first request or parse, and before any thread starts: the key is read and its descriptor closed,
+    // the lock is held and every directory exists.
+    const host::sandbox::Report sandbox =
+        confine(services, {.read_write = {settings.state_dir, settings.public_dir, scratch}, .read_only = {}});
+    err << "sandbox: " << describe(sandbox) << '\n';
 
     const StopSignal never;
     std::mt19937_64 engine{std::random_device{}()};
@@ -412,10 +455,11 @@ int run_command(const std::vector<std::string>& args, const Settings& settings, 
     const daemon::Config config{
         .state_dir = settings.state_dir,
         .public_dir = settings.public_dir,
-        .scratch_dir = scratch_of(services, settings),
+        .scratch_dir = scratch,
         .interval = interval,
         .keep_releases = daemon::kKeptReleases,
         .coverage = coverage,
+        .sandbox = sandbox,
     };
     const daemon::Services daemon_services{
         .transport = services.transport,
@@ -456,6 +500,7 @@ json::Value contract_document() {
         {"version", version()},
         {"commit", commit().empty() ? json::Value(nullptr) : json::Value(std::string(commit()))},
         {"commands", std::move(commands)},
+        {"sandbox", std::string(host::sandbox::kKind)},
     };
 }
 
@@ -495,6 +540,9 @@ int run(const std::vector<std::string>& args, const Environment& environment, st
     } catch (const daemon::LockHeld& error) {
         err << "error: " << error.what() << '\n';
         return is_run ? contract::exit_code::kLockHeld : 1;
+    } catch (const CannotConfine& error) {
+        err << "error: " << error.what() << '\n';
+        return is_run ? contract::exit_code::kCannotConfine : 1;
     } catch (const std::invalid_argument& error) {  // an unknown --provider
         err << "error: " << error.what() << '\n';
         return 2;

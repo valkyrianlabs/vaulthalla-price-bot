@@ -495,8 +495,8 @@ TEST_F(Health, OkWhenEveryLiveProviderSucceeded) {
     std::set<std::string> keys;
     for (auto it = document.begin(); it != document.end(); ++it) keys.insert(it.key());
     EXPECT_EQ(keys, (std::set<std::string>{"commit", "contract", "expires_at", "format", "last_publish_at", "last_refresh_at",
-                                           "next_refresh_at", "pid", "providers", "service", "started_at", "status",
-                                           "updated_at", "version"}));
+                                           "next_refresh_at", "pid", "providers", "sandbox", "service", "started_at",
+                                           "status", "updated_at", "version"}));
     EXPECT_EQ(document.at("contract"), 1);
     EXPECT_TRUE(document.at("commit").is_null());
     EXPECT_EQ(document.at("version"), "9.9.9");
@@ -628,6 +628,7 @@ TEST(DaemonCli, AwsDownloadsGoUnderTheStateDirectoryOrTmpdir) {
             .transport = [&] { return std::make_unique<test::SharedWeb>(bot.web); },
             .clock = &bot.clock,
             .scratch_dir = {},
+            .confine = bot.confine(),
         };
         ASSERT_EQ(cli::run({"refresh", "--live", "--provider", "aws-s3"}, bot.environment, out, err, services), 0) << err.str();
         EXPECT_EQ(std::filesystem::is_directory(dir / "tmp"), with_tmpdir);

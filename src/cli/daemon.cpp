@@ -379,6 +379,10 @@ json::Value health_document(const HealthInputs& inputs, const StateStore& state)
         {"expires_at", time_value(inputs.expires_at)},
         {"next_refresh_at", time_value(inputs.next_refresh_at)},
         {"providers", std::move(providers)},
+        {"sandbox",
+         {{"landlock_abi", inputs.sandbox.landlock_abi},
+          {"network_rules", inputs.sandbox.network},
+          {"seccomp", inputs.sandbox.seccomp}}},
     };
 }
 
@@ -401,7 +405,8 @@ int run(const Config& config, const Services& services) {
                         .pid = static_cast<long long>(::getpid()),
                         .started_at = clock.now(),
                         .starting = true,
-                        .coverage = config.coverage};
+                        .coverage = config.coverage,
+                        .sandbox = config.sandbox};
     seed_from_current(config.public_dir, health);
     // A release from an earlier run is still being served until this run replaces it.
     health.published = health.last_publish_at.has_value();
