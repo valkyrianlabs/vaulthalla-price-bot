@@ -5,10 +5,12 @@
 
 #include <cerrno>
 #include <openssl/bio.h>
+#include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <system_error>
+#include <unistd.h>
 
 namespace vh::pricebot::host {
 
@@ -93,6 +95,46 @@ OpenSslSigner OpenSslSigner::from_pem(std::string_view private_key_pem) {
     if (!key) throw KeyError(openssl_error("cannot read the private key (unencrypted PKCS#8 PEM expected)"));
     require_ed25519(key.get(), "the private key");
     return OpenSslSigner(std::make_unique<Key>(Key{std::move(key)}));
+}
+
+OpenSslSigner OpenSslSigner::from_fd(int fd) {
+    const std::string where = "file descriptor " + std::to_string(fd);
+    if (fd < 0) throw KeyError(where + ": not a file descriptor");
+    std::string pem;
+    pem.reserve(kMaxKeyBytes);  // no reallocation, so no copy of the key is left behind unwiped
+    int error = 0;
+    char buffer[4096];
+    for (;;) {
+        const ssize_t n = ::read(fd, buffer, sizeof buffer);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            error = errno;
+            break;
+        }
+        if (n == 0) break;
+        if (pem.size() + static_cast<std::size_t>(n) > kMaxKeyBytes) {
+            error = EFBIG;
+            break;
+        }
+        pem.append(buffer, static_cast<std::size_t>(n));
+    }
+    OPENSSL_cleanse(buffer, sizeof buffer);
+    ::close(fd);
+    const auto wipe = [&pem] {
+        if (!pem.empty()) OPENSSL_cleanse(pem.data(), pem.size());
+    };
+    if (error != 0) {
+        wipe();
+        throw KeyError(where + ": " + std::generic_category().message(error));
+    }
+    try {
+        OpenSslSigner signer = from_pem(pem);
+        wipe();
+        return signer;
+    } catch (const KeyError& e) {
+        wipe();
+        throw KeyError(where + ": " + e.what());
+    }
 }
 
 OpenSslSigner OpenSslSigner::from_file(const std::filesystem::path& path) {

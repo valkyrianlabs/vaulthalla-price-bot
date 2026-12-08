@@ -305,6 +305,8 @@ vaulthalla-price-bot refresh --live                # fetch, parse and store ever
 vaulthalla-price-bot publish --out public/v1       # signed artifacts from the stored state, then validated
 vaulthalla-price-bot publish --release             # the same, as a new release under PRICE_BOT_PUBLIC_DIR (as run does)
 vaulthalla-price-bot validate public/v1            # against PRICE_BOT_SIGNING_PUBLIC_KEY_PATH or --public-key
+vaulthalla-price-bot validate --bundle public/v1/catalog.bundle.json   # a catalog bundle on its own
+vaulthalla-price-bot contract                      # the runtime contract, one line of JSON (docs/runtime-contract.md)
 vaulthalla-price-bot check-sources --fixture-dir tests/fixtures/providers   # or --live; stores nothing
 vaulthalla-price-bot --version
 ```
@@ -314,7 +316,10 @@ vaulthalla-price-bot --version
 (`.secrets/ed25519.key`), `PRICE_BOT_SIGNING_PUBLIC_KEY_PATH` (`.secrets/ed25519.pub`), `PRICE_BOT_LIVE`,
 `PRICE_BOT_REFRESH_INTERVAL` (`run`: seconds or `90m`/`24h`/`2d`, default `24h`, 15 minutes to 48 hours, each wait
 jittered by up to 10%) and `TMPDIR` (AWS downloads; default `<state>/scratch`). `run`, `refresh` and `publish` hold an
-exclusive lock on `<state>/vaulthalla-price-bot.lock`; a second one fails at once.
+exclusive lock on `<state>/vaulthalla-price-bot.lock`; a second one fails at once. For a supervising process (Vaulthalla
+Server's watchdog) there are also `PRICE_BOT_PROVIDERS` (the live providers to fetch and publish) and
+`PRICE_BOT_SIGNING_PRIVATE_KEY_FD` (the key through an inherited descriptor); `docs/runtime-contract.md` is the
+normative contract, exit codes and `health.json` included.
 
 `run` opens no listener. It refreshes every provider, publishes, writes `health.json` and waits, until SIGTERM or
 SIGINT. On start it refreshes at once when no refresh is recorded or the latest is a full interval old; otherwise it
@@ -322,9 +327,9 @@ publishes from the stored state at once and waits out the remainder. It republis
 source failed, so `expires_at` keeps moving while it runs. Each publish is written whole into
 `<public>/releases/<UTC timestamp>/`, validated, and served by atomically repointing the `<public>/current` symlink (the
 newest three are kept), so a reader never sees a manifest that disagrees with its signature. `<public>/health.json`
-(format in `include/pricebot/daemon.hpp`) reports the version and commit, `started_at`, `last_refresh_at`,
-`last_publish_at`, `expires_at`, `next_refresh_at`, an overall `status` (`ok`, `degraded` while some source fails,
-`failing` when nothing could be published) and each provider's status, `retrieved_at` and `failing_since`. Refresh,
+(format in `include/pricebot/daemon.hpp`) reports the contract, version, commit and `pid`, `started_at`, `updated_at`,
+`last_refresh_at`, `last_publish_at`, `expires_at`, `next_refresh_at`, an overall `status` (`starting` before anything
+is served, `ok`, `degraded` while some source fails, `failing` when nothing could be published) and each provider's status, `retrieved_at` and `failing_since`. Refresh,
 fallback, freshness and expiry follow the sections above, with no database: each provider's latest successful profiles,
 fetch time, payload and latest attempt live in `state/<provider>.json` (format in `include/pricebot/state.hpp`),
 replaced atomically. Only the compiled-in source URLs are ever fetched. The AWS offers are trimmed by a streaming pass
@@ -332,8 +337,9 @@ replaced atomically. Only the compiled-in source URLs are ever fetched. The AWS 
 
 `publish` writes what the Python publisher writes, byte for byte for the same state and clock (signatures too), less
 two parts the server never reads: `catalog/full.json.zst` (and the manifest's `full_catalog`) and `schemas/` (and the
-manifest's `schemas`). It adds `public-key.pem`, and removes profile files an earlier publish wrote that the new
-manifest no longer lists. `tests/goldens/keys/TEST-ONLY-ed25519.*` is a test key derived from a public seed: never use
+manifest's `schemas`). It adds `public-key.pem` and `catalog.bundle.json` (every other file in one, served at
+`GET /v1/catalog.bundle.json`; a container with no signature of its own, verified file by file), and removes profile
+files an earlier publish wrote that the new manifest no longer lists. `tests/goldens/keys/TEST-ONLY-ed25519.*` is a test key derived from a public seed: never use
 it for anything else.
 
 ## Accuracy caveats

@@ -52,7 +52,10 @@ too. Two deliberate differences from the reference's publisher, both things the 
 reads: no ``catalog/full.json.zst`` (and no ``full_catalog`` in the manifest) and no ``schemas/``
 (and no ``schemas`` in the manifest). The reference's own code writes the files; this script only
 leaves those two keys out of the manifest it dumps, hashes and signs. ``public-key.pem`` is the
-public key, as ``mirror-artifacts --include-public-key`` copies it. ``signing-vectors.json`` holds
+public key, as ``mirror-artifacts --include-public-key`` copies it. ``catalog.bundle.json`` is the
+catalog bundle the C++ publisher adds (``bundle_from``): every other published file but the public key,
+its exact bytes as a JSON string under its relative path, written with the stable JSON writer; the
+reference has no bundle, so this script builds it from the files the reference wrote. ``signing-vectors.json`` holds
 Ed25519 signatures of small messages with the same key; ``aws-trim.json`` is ``trim_offer`` over the
 raw offer fixtures.
 """
@@ -110,6 +113,9 @@ TEST_PUBLIC_KEY = GOLDENS / "keys" / "TEST-ONLY-ed25519.pub"
 NOT_PUBLISHED = ("catalog", "schemas")
 ORIGINAL_FETCH_LIVE_BUNDLE = aws_s3.AwsS3Fetcher.fetch_live_bundle
 SQLITE_ARTIFACTS = ["profiles/backblaze-b2/global/standard.json"]
+# The catalog bundle (include/pricebot/publish.hpp): what it carries and what it leaves out.
+BUNDLE_FILE = "catalog.bundle.json"
+NOT_BUNDLED = (BUNDLE_FILE, "public-key.pem")
 
 # The page parsers (P1): every input build_profiles sees besides the page, fixed.
 PARSE_CLOCK = "2026-12-07T12:00:00Z"
@@ -383,6 +389,7 @@ def refresh_and_publish(tmp: Path) -> tuple[Path, list]:
         for name in NOT_PUBLISHED:
             shutil.rmtree(out / name, ignore_errors=True)
         shutil.copyfile(settings(tmp).signing_public_key_path, out / "public-key.pem")
+        (out / BUNDLE_FILE).write_bytes(bundle_from(out))
 
         # One provider through the reference's store on a scratch SQLite file and back.
         sqlite_out = tmp / "published-sqlite"
@@ -397,6 +404,14 @@ def refresh_and_publish(tmp: Path) -> tuple[Path, list]:
         return out, [(out, tree_files(out), "artifacts"), (sqlite_out, SQLITE_ARTIFACTS, "sqlite")]
     finally:
         monkeypatch.undo()
+
+
+def bundle_from(out: Path) -> bytes:
+    """catalog.bundle.json for the published directory ``out``: a container, so no signature of its own."""
+    files = {rel: (out / rel).read_bytes().decode("utf-8") for rel in tree_files(out) if rel not in NOT_BUNDLED}
+    return rating_profile.stable_json_bytes(
+        {"kind": "vaulthalla.price_catalog_bundle", "schema_version": "1.0", "files": files}
+    )
 
 
 def tree_files(root: Path) -> list[str]:

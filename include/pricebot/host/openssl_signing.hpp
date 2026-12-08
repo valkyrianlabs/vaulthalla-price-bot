@@ -3,6 +3,7 @@
 
 #include "pricebot/signing.hpp"
 
+#include <cstddef>
 #include <filesystem>
 #include <memory>
 #include <stdexcept>
@@ -25,6 +26,10 @@ public:
     // Throws KeyError.
     static OpenSslSigner from_pem(std::string_view private_key_pem);
     static OpenSslSigner from_file(const std::filesystem::path& path);
+    // Reads the PEM from inherited file descriptor `fd` to its end (at most kMaxKeyBytes), closes it whatever happens,
+    // and wipes the bytes read once the key is parsed (PRICE_BOT_SIGNING_PRIVATE_KEY_FD).
+    static OpenSslSigner from_fd(int fd);
+    static constexpr std::size_t kMaxKeyBytes = 64u * 1024;
 
     OpenSslSigner(OpenSslSigner&&) noexcept;
     OpenSslSigner& operator=(OpenSslSigner&&) noexcept;

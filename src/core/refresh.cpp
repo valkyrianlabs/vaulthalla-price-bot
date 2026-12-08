@@ -91,7 +91,10 @@ std::vector<std::string> selected_providers(const std::optional<std::string>& pr
 
 RefreshReport refresh(const RefreshServices& services, const RefreshOptions& options) {
     RefreshReport report;
-    const std::vector<std::string> providers = selected_providers(options.provider);
+    std::vector<std::string> providers = selected_providers(options.provider);
+    if (options.provider && !options.coverage.covers(*options.provider))
+        throw std::invalid_argument("provider '" + *options.provider + "' is not covered by PRICE_BOT_PROVIDERS");
+    std::erase_if(providers, [&](const std::string& key) { return !options.coverage.covers(key); });
     report.catalog_version = catalog_version_at(services.clock.now());
 
     const auto stopping = [&] { return options.stop_requested && options.stop_requested(); };

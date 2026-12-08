@@ -123,9 +123,11 @@ public:
         const auto page = pages.find(key);
         if (page == pages.end()) return std::unexpected(FetchFailure{FetchFailure::Kind::connect, "no fixture for " + key, 0});
         const std::string body = broken.contains(key) ? std::string(kBrokenPage) : page->second;
-        for (std::size_t at = 0; at < body.size(); at += 1000)
+        for (std::size_t at = 0; at < body.size(); at += 1000) {
+            if (on_chunk) on_chunk(key, at / 1000);
             if (!sink(std::string_view(body).substr(at, 1000)))
                 return std::unexpected(FetchFailure{FetchFailure::Kind::aborted, "receiver stopped", 0});
+        }
         return FetchInfo{200, "text/html", key, body.size()};
     }
 
@@ -150,6 +152,8 @@ public:
     std::set<std::string> broken;
     bool broken_aws{false};
     std::vector<std::string> requests;
+    // Called before each chunk is handed over (url, chunk number from 0): a test can request a stop mid-download.
+    std::function<void(const std::string& url, std::size_t chunk)> on_chunk;
 
 private:
     struct Planned {

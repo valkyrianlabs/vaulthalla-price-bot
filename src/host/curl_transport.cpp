@@ -23,10 +23,12 @@ struct SlistFree {
 struct Transfer {
     CURL* curl{nullptr};
     const BodySink* sink{nullptr};
+    const StopSignal* stop{nullptr};
     std::size_t max_bytes{0};
     std::size_t received{0};
     bool too_large{false};
     bool aborted{false};
+    bool stopped{false};
     bool status_checked{false};
     bool deliver{false};
 };
@@ -59,6 +61,16 @@ std::size_t on_body(char* data, std::size_t size, std::size_t count, void* user)
     return length;
 }
 
+// Called about once a second even while nothing arrives: a nonzero return aborts the transfer.
+int on_progress(void* user, curl_off_t /*dltotal*/, curl_off_t /*dlnow*/, curl_off_t /*ultotal*/, curl_off_t /*ulnow*/) noexcept {
+    auto& transfer = *static_cast<Transfer*>(user);
+    if (transfer.stop != nullptr && transfer.stop->stop_requested()) {
+        transfer.stopped = true;
+        return 1;
+    }
+    return 0;
+}
+
 void global_init() {
     static std::once_flag once;
     std::call_once(once, [] {
@@ -85,7 +97,10 @@ FetchFailure::Kind kind_of(CURLcode code) {
 
 }  // namespace
 
-CurlTransport::CurlTransport() : user_agent_("vaulthalla-price-bot/" + std::string(version())) { global_init(); }
+CurlTransport::CurlTransport(const StopSignal* stop)
+    : user_agent_("vaulthalla-price-bot/" + std::string(version())), stop_(stop) {
+    global_init();
+}
 
 CurlTransport::~CurlTransport() = default;
 
@@ -93,13 +108,15 @@ std::expected<FetchInfo, FetchFailure> CurlTransport::get(std::string_view url, 
                                                           const BodySink& sink) {
     if (!sources::is_allowed_url(url))
         return std::unexpected(FetchFailure{FetchFailure::Kind::not_allowed, std::string(url) + " is not a compiled-in pricing source", 0});
+    if (stop_ != nullptr && stop_->stop_requested())
+        return std::unexpected(FetchFailure{FetchFailure::Kind::aborted, "stopping", 0});
     std::unique_ptr<CURL, EasyFree> curl(curl_easy_init());
     if (!curl) return std::unexpected(FetchFailure{FetchFailure::Kind::protocol, "curl_easy_init failed", 0});
     std::unique_ptr<curl_slist, SlistFree> headers(
         curl_slist_append(nullptr, "Accept: application/json,text/markdown,text/html;q=0.9,*/*;q=0.8"));
 
     const std::string target(url);
-    Transfer transfer{.curl = curl.get(), .sink = &sink, .max_bytes = limits.max_bytes};
+    Transfer transfer{.curl = curl.get(), .sink = &sink, .stop = stop_, .max_bytes = limits.max_bytes};
     char error_buffer[CURL_ERROR_SIZE] = {};
     CURL* h = curl.get();
     curl_easy_setopt(h, CURLOPT_URL, target.c_str());
@@ -120,11 +137,18 @@ std::expected<FetchInfo, FetchFailure> CurlTransport::get(std::string_view url, 
                      static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(kConnectTimeout).count()));
     curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, &on_body);
     curl_easy_setopt(h, CURLOPT_WRITEDATA, &transfer);
+    if (stop_ != nullptr) {
+        curl_easy_setopt(h, CURLOPT_XFERINFOFUNCTION, &on_progress);
+        curl_easy_setopt(h, CURLOPT_XFERINFODATA, &transfer);
+        curl_easy_setopt(h, CURLOPT_NOPROGRESS, 0L);
+    }
 
     const CURLcode code = curl_easy_perform(h);
     if (transfer.too_large || code == CURLE_FILESIZE_EXCEEDED)
         return std::unexpected(FetchFailure{FetchFailure::Kind::too_large,
                                             target + " exceeded " + std::to_string(limits.max_bytes) + " bytes", 0});
+    if (transfer.stopped)
+        return std::unexpected(FetchFailure{FetchFailure::Kind::aborted, "stopping: the download of " + target + " was abandoned", 0});
     if (transfer.aborted)
         return std::unexpected(FetchFailure{FetchFailure::Kind::aborted, "the receiver stopped the download of " + target, 0});
     if (code != CURLE_OK) {
