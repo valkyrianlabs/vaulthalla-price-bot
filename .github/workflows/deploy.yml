@@ -1,0 +1,48 @@
+# Builds, tests and deploys the hosted daemon behind storage-rates-api.vaulthalla.cloud on the VPS deploy runner
+# (user gh-runner, group deploy). The logic is deploy/ci-deploy.sh (stage, flip, restart, health check, rollback,
+# prune); the one-time host setup is deploy/README.md. A failed build or test never reaches the flip.
+name: deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "include/**"
+      - "meson.build"
+      - "meson.options"
+      - "subprojects/**"
+      - "deploy/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, Linux, X64, ubuntu-latest-lts]
+    timeout-minutes: 45
+    env:
+      CC: gcc-14
+      CXX: g++-14
+    steps:
+      - uses: actions/checkout@v4
+
+      # The host also serves production sites: two compile jobs at most, at low priority. The wraps download their
+      # hash-pinned sources here; system meson 1.3.2 and ninja 1.11.1, libcurl and libcrypto from the host.
+      - name: Configure
+        run: nice -n 10 meson setup build --buildtype=release -Dcommit="${GITHUB_SHA}"
+
+      - name: Build
+        run: nice -n 10 meson compile -C build -j 2
+
+      - name: Test
+        run: nice -n 10 meson test -C build --num-processes 1 --print-errorlogs
+
+      - name: Deploy
+        run: deploy/ci-deploy.sh --binary build/vaulthalla-price-bot --commit "${GITHUB_SHA}"
