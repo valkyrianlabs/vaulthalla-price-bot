@@ -42,12 +42,14 @@ gumbo_dep = subproject('gumbo-parser', default_options: third_party_options).get
 
 inc = include_directories('include')
 
-# Models, exact decimal, stable JSON (later: refresh and fallback, state store, publish/sign/validate).
+# Models, exact decimal, stable JSON, the profile constructors and the Parser interface (later: refresh and fallback,
+# state store, publish/sign/validate).
 pricebot_core_lib = static_library('pricebot_core',
   files(
     'src/core/decimal.cpp',
     'src/core/json.cpp',
     'src/core/models.cpp',
+    'src/core/profile_builder.cpp',
     'src/core/version.cpp',
   ),
   include_directories: inc,
