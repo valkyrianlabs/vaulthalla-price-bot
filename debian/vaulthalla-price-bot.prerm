@@ -1,0 +1,31 @@
+#!/bin/sh
+# prerm for vaulthalla-price-bot.
+#
+# Stops the standalone unit when the package is removed (its executable is about to go). dh_installsystemd emits no
+# stop of its own under --no-start, and none is wanted on upgrade: an upgrade never stops or restarts the bot. Bounded:
+# the unit's TimeoutStopSec is 60 s; the stop request is abandoned after 90 s and the removal goes on.
+set -e
+
+UNIT="vaulthalla-price-bot.service"
+
+case "$1" in
+    remove)
+        if [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ] && command -v deb-systemd-invoke >/dev/null 2>&1; then
+            if command -v timeout >/dev/null 2>&1; then
+                timeout --kill-after=5 90 deb-systemd-invoke stop "$UNIT" >/dev/null 2>&1 || true
+            else
+                deb-systemd-invoke stop "$UNIT" >/dev/null 2>&1 || true
+            fi
+        fi
+        ;;
+    upgrade | deconfigure | failed-upgrade)
+        ;;
+    *)
+        echo "prerm called with unknown argument '$1'" >&2
+        exit 1
+        ;;
+esac
+
+#DEBHELPER#
+
+exit 0

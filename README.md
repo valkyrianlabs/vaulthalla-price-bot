@@ -2,6 +2,24 @@
 
 `vaulthalla-price-bot` is a standalone Python service/tooling repo for object-storage pricing profiles used by Vaulthalla. It fetches official provider pricing sources, stores raw and normalized data in Postgres, publishes signed static artifacts, and serves a small API so Vaulthalla installs do not scrape vendor pages locally.
 
+## Install
+
+The C++ daemon ships as the Debian package `vaulthalla-price-bot` (Ubuntu 24.04, amd64) from the Valkyrian Labs APT
+repository, `apt.valkyrianlabs.com`:
+
+```bash
+sudo curl -fsSL https://apt.valkyrianlabs.com/pubkey.gpg -o /usr/share/keyrings/valkyrianlabs.gpg
+echo "deb [arch=amd64 signed-by=/usr/share/keyrings/valkyrianlabs.gpg] https://apt.valkyrianlabs.com stable main" | sudo tee /etc/apt/sources.list.d/valkyrianlabs.list > /dev/null
+sudo apt update
+sudo apt install vaulthalla-price-bot
+```
+
+It installs `/usr/bin/vaulthalla-price-bot` and the unit `vaulthalla-price-bot.service`. Nothing runs until you give it
+a signing key and enable the unit, or a Vaulthalla Server manages it: installing or upgrading starts, enables and
+restarts nothing. Setup: `/usr/share/doc/vaulthalla-price-bot/README.Debian`. Releases carry the package, `SHA256SUMS`
+and `SHA256SUMS.minisig`, signed with the Valkyrian Labs release-signing key (see vaulthalla-server's README, "Verify a
+release").
+
 ## Local setup
 
 ```bash

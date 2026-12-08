@@ -1,0 +1,110 @@
+# vl-release repository contract: https://github.com/valkyrianlabs/vl-release
+# `vlr help config` documents every key. Release CI (.github/workflows/release.yml) only calls `vlr` commands.
+schema_version = 1
+
+[tool]
+requires = ">=0.8.0,<1"
+
+[project]
+name = "Vaulthalla Price Bot"
+package = "vaulthalla-price-bot"
+repository = "valkyrianlabs/vaulthalla-price-bot"
+
+[version]
+canonical = "VERSION"
+targets = [
+  { kind = "meson", path = "meson.build" },
+  # The Python reference implementation, kept until the C++ port replaces it.
+  { kind = "pyproject", path = "pyproject.toml" },
+  { kind = "regex", path = "price_bot/__init__.py", pattern = '__version__ = "(?P<version>[^"]+)"' },
+  { kind = "regex", path = "price_bot/api/main.py", pattern = 'version="(?P<version>[^"]+)"' },
+  # The unit test that pins `--version` to the project version.
+  { kind = "regex", path = "tests/unit/test_dependencies.cpp", pattern = 'EXPECT_EQ\(std::string\(version\(\)\), "(?P<version>[^"]+)"\)' },
+]
+
+[release]
+branch = "main"
+# The release record `vlr finalize` pushes to main changes only release history, so it skips push CI. Never put
+# [skip ci] in cut_commit_message: the v* tag points at the cut commit, and GitHub would skip release.yml too.
+finalize_commit_message = "chore(release): record v{version} [skip ci]"
+
+[debian]
+distribution = "unstable"
+urgency = "medium"
+maintainer = "Cooper Larson <cooper@valkyrianlabs.com>"
+# The commit being released, for `--version` and health.json (debian/rules passes it as -Dcommit). The build tree is a
+# copy without .git, so it is recorded here, in the repository root, before the copy.
+pre_build = [["sh", "-c", "git rev-parse HEAD > .release-commit"]]
+# Never copied into the build tree: local secrets and state of the Python reference (gitignored, absent in CI).
+build_excludes = [".env", ".venv", ".idea", ".secrets", ".cache", "data", "public"]
+
+[[debian.packages]]
+name = "vaulthalla-price-bot"
+architecture = "amd64"
+required_paths = [
+  "usr/bin/vaulthalla-price-bot",
+  "usr/lib/systemd/system/vaulthalla-price-bot.service",
+  "etc/needrestart/conf.d/50-vaulthalla-price-bot.conf",
+  "usr/share/doc/vaulthalla-price-bot/copyright",
+]
+forbidden_paths = [
+  # Installing starts and enables nothing: no enablement links, no units outside usr/lib, no timers or sockets.
+  "etc/systemd/*",
+  "lib/systemd/*",
+  "usr/lib/systemd/system/*.socket",
+  "usr/lib/systemd/system/*.timer",
+  "usr/lib/systemd/system/*.path",
+  # Keys and configuration belong to the operator: never shipped, never created.
+  "etc/vaulthalla-price-bot/*",
+  "usr/share/doc/vaulthalla-price-bot/examples/*.key",
+  "usr/share/doc/vaulthalla-price-bot/examples/*.pub",
+  # State is written at run time.
+  "var/*",
+  "srv/*",
+  # The wraps are linked in statically: none of their headers, archives or pkg-config files.
+  "usr/include/*",
+  "usr/lib/*.a",
+  "usr/lib/*/*.a",
+  "usr/lib/*/pkgconfig/*",
+  "usr/lib/pkgconfig/*",
+  "usr/share/pkgconfig/*",
+  # The Python reference implementation is not packaged.
+  "usr/lib/python3/*",
+]
+any_of = [
+  # dh_compress may gzip supplementary docs.
+  ["usr/share/doc/vaulthalla-price-bot/README.md", "usr/share/doc/vaulthalla-price-bot/README.md.gz"],
+  ["usr/share/doc/vaulthalla-price-bot/README.Debian", "usr/share/doc/vaulthalla-price-bot/README.Debian.gz"],
+  ["usr/share/doc/vaulthalla-price-bot/THIRD_PARTY.md", "usr/share/doc/vaulthalla-price-bot/THIRD_PARTY.md.gz"],
+  ["usr/share/doc/vaulthalla-price-bot/NOTICE", "usr/share/doc/vaulthalla-price-bot/NOTICE.gz"],
+  [
+    "usr/share/doc/vaulthalla-price-bot/examples/vaulthalla-price-bot.conf",
+    "usr/share/doc/vaulthalla-price-bot/examples/vaulthalla-price-bot.conf.gz",
+  ],
+]
+# The unit that ships is the tracked one, byte for byte.
+identical_files = [
+  { member = "usr/lib/systemd/system/vaulthalla-price-bot.service", source = "debian/vaulthalla-price-bot.service" },
+]
+
+[publish.apt]
+repository_url = "https://apt.valkyrianlabs.com"
+suite = "stable"
+components = ["main"]
+architectures = ["amd64"]
+# As vaulthalla-server's release.toml: the repository has taken well over ten minutes to reindex after an upload.
+verify_timeout = 1800
+verify_interval = 30
+
+# Release checksums are signed (`vlr help signing`) with the Valkyrian Labs release-signing key, as vaulthalla-server's
+# are: SHA256SUMS.minisig, made by the release workflow's `sign` job with the key held in this repository's GitHub
+# environment `release`. Nothing is published unless the signature verifies with a key listed here. The public key is
+# also served at https://keys.valkyrianlabs.com/minisign/8AFA8F425EA5D71E.pub.
+[signing]
+
+[[signing.trusted_keys]]
+scheme = "minisign-ed25519"
+id = "8AFA8F425EA5D71E"
+public_key = "RWQe16VeQo/6ihg/DfxyUSrYnU+TU+s6ROD2ziso4gslzXkKksMWT9J+"
+not_after = 2027-12-31
+comment = "Valkyrian Labs release signing, 2026-12"

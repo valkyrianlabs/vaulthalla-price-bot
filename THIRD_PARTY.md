@@ -3,8 +3,8 @@
 Every dependency of the libraries is a Meson wrap under `subprojects/`, pinned by the SHA-256 of its source archive (and of WrapDB's
 build-file patch where one is used); Meson refuses an archive whose hash differs. Nothing is taken from the host: the
 libraries are built from those archives and linked statically, and the headers are header-only, so a consumer of
-`pricebot-core` / `pricebot-parse` (the server) gains no runtime package dependency. The archives are downloaded at
-setup into `subprojects/packagecache/` (not committed).
+`pricebot-core` / `pricebot-parse` (the server) gains no runtime package dependency. The archives are committed under
+`subprojects/packagecache/`, so a build needs no network; Meson still checks each against its wrap's hash.
 
 Licences were read from each project's own licence file in the pinned archive, not from metadata. All are compatible
 with distributing the price bot inside the server under AGPL-3.0-or-later (Apache-2.0 is compatible with the GPL
@@ -54,5 +54,5 @@ family; the curl licence with every GPL version).
   price bot; in a top-level build `force_fallback_for` makes it the wrap.
 - **Warnings.** Third-party sources build at warning level 1 (`-Wall`) and their headers are system headers; the
   project's own code builds at warning level 3 with no warnings.
-- **Offline builds** (the server's Debian build uses `--wrap-mode=nodownload`) need the archives in a
-  `packagecache/`; the server will carry them when it consumes the price bot (vaulthalla-server#547, P5).
+- **Offline builds.** The Debian package build (`debian/rules`) configures with `--wrap-mode=nodownload` and takes
+  every archive from `subprojects/packagecache/`. Updating a wrap means replacing its archive there in the same change.

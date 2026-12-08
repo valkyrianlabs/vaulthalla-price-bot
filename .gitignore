@@ -7,9 +7,14 @@
 *.pyc
 __pycache__/
 *.egg-info/
-# C++ port: meson build directories and the wraps' downloaded sources (subprojects/*.wrap pins them by hash).
+# C++ port: meson build directories and the wraps' unpacked sources. Their pinned archives
+# (subprojects/packagecache/, checked against the hashes in subprojects/*.wrap) are tracked: the Debian build
+# configures with --wrap-mode=nodownload and never fetches anything.
 /build*/
-/subprojects/packagecache/
 /subprojects/*/
+!/subprojects/packagecache/
 !/subprojects/packagefiles/
+# vl-release: release assets (vlr help config) and the commit file release.toml's pre_build writes for debian/rules.
+/release/
+/.release-commit
 .cache/

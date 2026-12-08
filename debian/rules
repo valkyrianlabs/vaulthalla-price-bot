@@ -1,0 +1,41 @@
+#!/usr/bin/make -f
+# Copyright (c) 2026 Valkyrian Labs LLC
+
+include /usr/share/dpkg/architecture.mk
+
+# -O3 (meson's optimization=3, with dpkg's -O2 stripped) and Debian's hardening flags (FORTIFY_SOURCE, stack protector,
+# PIE, relro/bindnow), as the hosted daemon's release build. No LTO. reproducible=+all: -ffile-prefix-map (fixfilepath)
+# and no __DATE__/__TIME__ (timeless); dpkg sets SOURCE_DATE_EPOCH from debian/changelog. Warnings fail the build.
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all reproducible=+all optimize=-lto
+export DEB_CFLAGS_MAINT_STRIP = -O2
+export DEB_CXXFLAGS_MAINT_STRIP = -O2
+
+# C++23: GCC 14 (Ubuntu 24.04's default g++ is 13).
+export CC = gcc-14
+export CXX = g++-14
+
+# The commit being packaged, written by release.toml's pre_build (`vlr build-deb`); empty in a plain
+# dpkg-buildpackage run from a tree without it. meson.build accepts only hex.
+PRICEBOT_COMMIT := $(shell cat .release-commit 2>/dev/null)
+# The unit tests run in the build (milliseconds, no network) unless DEB_BUILD_OPTIONS has nocheck.
+PRICEBOT_TESTS = $(if $(filter nocheck,$(DEB_BUILD_OPTIONS)),disabled,enabled)
+
+BUILDDIR = obj-$(DEB_HOST_GNU_TYPE)
+
+%:
+	dh $@ --buildsystem=meson --builddirectory=$(BUILDDIR)
+
+# dh passes --wrap-mode=nodownload: the wraps (Gumbo, PCRE2, nlohmann/json, GoogleTest) build from the hash-pinned
+# archives committed under subprojects/packagecache/, never from the network or the host's libraries.
+override_dh_auto_configure:
+	dh_auto_configure -- -Doptimization=3 -Dwerror=true -Dtests=$(PRICEBOT_TESTS) -Dcommit=$(PRICEBOT_COMMIT)
+
+# Only this project's install targets: the wraps are linked in statically and install nothing of their own.
+override_dh_auto_install:
+	DESTDIR=$(CURDIR)/debian/vaulthalla-price-bot meson install -C $(BUILDDIR) --no-rebuild --skip-subprojects --quiet
+
+# Installing or upgrading starts nothing, enables nothing and stops nothing: the operator or a supervising Vaulthalla
+# Server decides. (An operator's own enablement is kept across upgrades.) Removal stops the unit (debian/*.prerm:
+# --no-start drops dh's stop as well), purge clears its enablement state.
+override_dh_installsystemd:
+	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade
