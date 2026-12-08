@@ -23,6 +23,8 @@ Group=vaulthalla-price-bot
 ExecStart=/usr/bin/vaulthalla-price-bot run
 Restart=always
 RestartSec=30
+# Usage (64) and configuration (78) errors: a restart cannot help (docs/runtime-contract.md).
+RestartPreventExitStatus=64 78
 # SIGTERM stops it between providers or mid-wait; a download in progress is abandoned at its next chunk.
 TimeoutStopSec=60
 
