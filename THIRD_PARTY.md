@@ -1,6 +1,6 @@
 # Third-party code in the C++ price bot
 
-Every dependency is a Meson wrap under `subprojects/`, pinned by the SHA-256 of its source archive (and of WrapDB's
+Every dependency of the libraries is a Meson wrap under `subprojects/`, pinned by the SHA-256 of its source archive (and of WrapDB's
 build-file patch where one is used); Meson refuses an archive whose hash differs. Nothing is taken from the host: the
 libraries are built from those archives and linked statically, and the headers are header-only, so a consumer of
 `pricebot-core` / `pricebot-parse` (the server) gains no runtime package dependency. The archives are downloaded at
@@ -16,6 +16,22 @@ version 3 family; BSD and MIT licences are compatible with every GPL version).
 | [PCRE2](https://github.com/PCRE2Project/pcre2) | 10.49 | BSD-3-Clause WITH PCRE2-exception (`LICENCE.md`). The JIT's separately licensed sljit code is not compiled (JIT disabled). | Regular expressions over page text: the reference's patterns use lazy quantifiers and lookarounds that `std::regex` handles poorly and differently per standard library | `pricebot-parse`, static |
 | [nlohmann/json](https://github.com/nlohmann/json) | 3.12.0 | MIT (`LICENSE.MIT`; SPDX header in `json.hpp`) | JSON parsing (through its SAX interface) and the in-memory document; serialization is our own (`src/core/json.cpp`) | header-only |
 | [GoogleTest](https://github.com/google/googletest) | 1.18.0 | BSD-3-Clause (`LICENSE`) | Unit tests only; never built when the price bot is a subproject | tests only |
+
+## Host-only dependencies (the hosted daemon)
+
+The `vaulthalla-price-bot` executable and its `pricebot_host` library also use two system libraries, found with
+`dependency()` (pkg-config) and linked dynamically. They are not vendored and are never built or linked when the price
+bot is a subproject: `pricebot-core` and `pricebot-parse` do not use them, so the server gains neither (it injects its
+own transport and a key-slot signer through the `Transport` and `Signer` interfaces). SHA-256 and base64 are
+implemented in `pricebot-core` itself for the same reason; the tests check them against OpenSSL.
+
+| Dependency | Minimum | Licence | Used for | Debian/Ubuntu package |
+| --- | --- | --- | --- | --- |
+| [libcurl](https://curl.se/libcurl/) | 7.85.0 (`CURLOPT_PROTOCOLS_STR`) | curl licence (MIT-style) | `CurlTransport`: HTTPS GET of the compiled-in pricing sources, TLS verification on, redirects limited | `libcurl4-openssl-dev` (build), `libcurl4t64` (run) |
+| [OpenSSL](https://www.openssl.org/) libcrypto | 3.0.0 (`EVP_PKEY_is_a`) | Apache-2.0 | `OpenSslSigner`/`OpenSslVerifier`: Ed25519 over the artifact bytes with PEM keys (PKCS#8 private, SubjectPublicKeyInfo public), key generation | `libssl-dev` (build), `libssl3t64` (run) |
+
+Both licences are compatible with distributing the daemon under AGPL-3.0-or-later (Apache-2.0 with the GPL version 3
+family; the curl licence with every GPL version).
 
 ## Wrap details
 
