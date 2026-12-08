@@ -65,9 +65,16 @@ pricebot_core_dep = declare_dependency(
 )
 meson.override_dependency('pricebot-core', pricebot_core_dep)
 
-# The provider parsers (P1). For now only the HTML and regex dependencies they will use.
+# The page parsers and their utilities (HTML text and tables through Gumbo, Python-compatible regexes through PCRE2),
+# and the in-process Parser.
 pricebot_parse_lib = static_library('pricebot_parse',
-  files('src/parse/dependencies.cpp'),
+  files(
+    'src/parse/dependencies.cpp',
+    'src/parse/html.cpp',
+    'src/parse/regex.cpp',
+    'src/parse/scrape.cpp',
+    'src/parse/text.cpp',
+  ),
   include_directories: inc,
   dependencies: [pricebot_core_dep, pcre2_dep, gumbo_dep],
   install: false,

@@ -5,7 +5,7 @@
 #include <string>
 #include <string_view>
 
-// The parsers' third-party libraries as this build linked them (THIRD_PARTY.md). The parsers themselves arrive in P1.
+// The parsers' third-party libraries as this build linked them (THIRD_PARTY.md).
 namespace vh::pricebot::parse {
 
 struct RegexEngine {

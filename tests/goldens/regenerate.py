@@ -29,6 +29,15 @@ normalizer uses, so the C++ decimal is checked against Python rather than agains
 ``json-escapes.json`` is the publisher's serializer (``stable_json_bytes``) applied to every character
 class it treats differently, sorted keys and integer limits.
 
+``parsers/`` (P1) holds what each page parser makes of its real-page fixture, for the C++ parsers to
+match byte for byte: ``inputs.json`` (the clock reading, catalog version and per-fixture snapshot
+hash every parse gets), ``<provider>.profiles.json`` (``build_profiles`` through ``stable_json_bytes``),
+``<provider>.text.json`` (what the parse utilities read from the page: ``flat_text``, and for HTML the
+unflattened ``text_from_html`` and ``html_tables``), and ``cases.json`` (fixture variants and broken
+pages, each with the profiles or the ``"<Type>: <message>"`` the reference produces for it), and
+``utility-vectors.json`` (the parse utilities and the Python str and ``re`` behaviour they rely on,
+over small edge-case inputs).
+
 The publish signs with a throwaway key made in a temporary directory. No key and no signature is
 written under tests/goldens/.
 """
@@ -39,6 +48,7 @@ import argparse
 import copy
 import dataclasses
 import hashlib
+import re
 import shutil
 import sys
 import tempfile
@@ -63,6 +73,7 @@ from price_bot.db.store import Store  # noqa: E402
 from price_bot.providers import all_fetchers  # noqa: E402
 from price_bot.publish.artifacts import publish_catalog  # noqa: E402
 from price_bot.publish.freshness import apply_fetch_status  # noqa: E402
+from price_bot.scrape import parse as scrape  # noqa: E402
 
 from support import FakeWeb  # noqa: E402
 
@@ -88,6 +99,60 @@ ARTIFACTS = [
     "profiles/minio/operator/manual.json",
 ]
 SQLITE_ARTIFACTS = ["profiles/backblaze-b2/global/standard.json"]
+
+# The page parsers (P1): every input build_profiles sees besides the page, fixed.
+PARSE_CLOCK = "2026-12-07T12:00:00Z"
+PARSE_CATALOG_VERSION = "20261207T120000Z"
+PAGE_PROVIDERS = ["backblaze-b2", "cloudflare-r2", "wasabi", "digitalocean-spaces", "storj"]
+FIXTURE_DIR = REPO / "tests" / "fixtures" / "providers"
+BROKEN_PAGE = "<html><body><h1>Pricing</h1><p>Down for maintenance.</p></body></html>"
+
+# Variants of the fixtures and broken pages: (name, provider, fixture or None, replacements, payload).
+# A replacement is (old, new, count) on the fixture's bytes, as bytes.replace does it; `new` may be
+# bytes (written to cases.json as hex). The reference's own tests come first.
+PARSE_CASES = [
+    # tests/test_b2_r2_sources.py
+    ("b2-overdrive-from-its-own-card", "backblaze-b2", "backblaze_b2.html",
+     [("pricing starts at $15 per TB/month", "pricing is different", -1)], None),
+    ("b2-page-without-prices", "backblaze-b2", None, [], "<html><body>Backblaze B2</body></html>"),
+    ("r2-egress-charged", "cloudflare-r2", "cloudflare_r2.md",
+     [("| Egress (data transfer to Internet) | Free <sup>[1](#user-content-fn-1)</sup> | Free",
+       "| Egress (data transfer to Internet) | $0.05 / GB | Free", 1)], None),
+    ("r2-page-without-table", "cloudflare-r2", None, [],
+     "R2 Class A Class B Infrequent Access. Egress is free."),
+    # tests/test_wasabi_do_storj_sources.py
+    ("wasabi-card-disagrees", "wasabi", "wasabi.html", [(">$7.99</p>", ">$8.49</p>", 1)], None),
+    ("wasabi-egress-sentinel-gone", "wasabi", "wasabi.html",
+     [("No fees for egress or API requests", "Low egress fees", -1)], None),
+    ("do-cold-figure-only-from-cold-section", "digitalocean-spaces", "digitalocean_spaces.md",
+     [("**Storage:** $0.007 per GiB per month", "**Storage:** see above", -1)], None),
+    ("storj-overview-page", "storj", None, [],
+     "<html><body><main><h1>Pricing Overview</h1><p>Simplified Pricing</p></main></body></html>"),
+    # The page a provider serves while it is down (tests/support.py, FakeWeb.BROKEN_PAGE).
+    *((f"{key}-broken-page", key, None, [], BROKEN_PAGE) for key in PAGE_PROVIDERS),
+    # Figures that disagree, a wrong unit, a missing row or section, bytes that are not text.
+    ("b2-standard-card-only", "backblaze-b2", "backblaze_b2.html",
+     [("at a rate of $<span>6.95</span>", "at a rate shown above", -1)], None),
+    ("b2-class-d-wrong-unit", "backblaze-b2", "backblaze_b2.html",
+     [("$0.004 per 10,000 calls", "$0.004 per 1,000 calls", -1)], None),
+    ("r2-ia-retrieval-missing", "cloudflare-r2", "cloudflare_r2.md",
+     [("| Data Retrieval (processing) | None | $0.01 / GB |\n", "", -1)], None),
+    ("r2-figure-not-a-number", "cloudflare-r2", "cloudflare_r2.md", [("$4.50 /", "$4.5.0 /", -1)], None),
+    ("r2-invalid-utf8-replaced", "cloudflare-r2", "cloudflare_r2.md",
+     [("R2 charges based", b"R2 \xff\xe2\x82 charges based", -1)], None),
+    ("wasabi-table-disagrees", "wasabi", "wasabi.html", [("$7.99/month", "$8.49/month", -1)], None),
+    ("wasabi-egress-fees-charged", "wasabi", "wasabi.html", [("<p>$0</p>", "<p>$0.01</p>", 1)], None),
+    ("wasabi-table-cell-unreadable", "wasabi", "wasabi.html",
+     [("$7.99/month", "\u20ac7,99 it's\u200b\u00a0per\tmonth", -1)], None),
+    ("wasabi-without-table", "wasabi", "wasabi.html", [("Pay as You Go</span>", "PAYG</span>", -1)], None),
+    ("do-cold-section-missing", "digitalocean-spaces", "digitalocean_spaces.md",
+     [("Spaces Cold Storage is a low-cost", "Cold Storage is a low-cost", -1)], None),
+    ("do-invalid-utf8", "digitalocean-spaces", "digitalocean_spaces.md",
+     [("Last verified", b"Last \xe2\x82verified", -1)], None),
+    ("storj-storage-wrong-unit", "storj", "storj.html", [("$7/TB/month", "$7/GB/month", -1)], None),
+    ("storj-egress-row-missing", "storj", "storj.html", [("<strong>Egress cost</strong>", "<strong>Egress</strong>", -1)], None),
+    ("storj-minimum-fee-missing", "storj", "storj.html", [("$5 minimum monthly fee", "minimum monthly fee", -1)], None),
+]
 
 
 class Clock:
@@ -374,6 +439,203 @@ def json_escapes() -> bytes:
     )
 
 
+def fetcher_for(provider_key: str):
+    return next(f for f in all_fetchers() if f.provider_key == provider_key)
+
+
+def parse_page(provider_key: str, payload: bytes):
+    """``build_profiles`` with the fixed inputs: (profiles, None) or (None, "<Type>: <message>")."""
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(rating_profile, "utc_now_iso", lambda: PARSE_CLOCK)
+    try:
+        snapshot = hashlib.sha256(payload).hexdigest()
+        profiles = fetcher_for(provider_key).build_profiles(payload, PARSE_CATALOG_VERSION, snapshot)
+        return [rating_profile.profile_json_dict(p) for p in profiles], None
+    except Exception as exc:  # noqa: BLE001 -- recorded as the CLI records it
+        return None, f"{type(exc).__name__}: {exc}"
+    finally:
+        monkeypatch.undo()
+
+
+def fixture_name(provider_key: str) -> str:
+    return fetcher_for(provider_key).sources()[0].fixture_name
+
+
+def as_text(value: str | bytes) -> dict:
+    return {"hex": value.hex()} if isinstance(value, bytes) else {"text": value}
+
+
+def parser_goldens() -> dict[str, bytes]:
+    files: dict[str, bytes] = {}
+    fixtures = {}
+    for key in PAGE_PROVIDERS:
+        name = fixture_name(key)
+        payload = (FIXTURE_DIR / name).read_bytes()
+        fixtures[key] = {"fixture": name, "sha256": hashlib.sha256(payload).hexdigest()}
+        profiles, error = parse_page(key, payload)
+        if error:
+            raise SystemExit(f"{key}: the reference fails on its own fixture: {error}")
+        files[f"parsers/{key}.profiles.json"] = rating_profile.stable_json_bytes(profiles)
+        html = b"<html" in payload[:4096].lower()
+        files[f"parsers/{key}.text.json"] = rating_profile.stable_json_bytes(
+            {
+                "flat_text": scrape.flat_text(payload),
+                "html_text": scrape.text_from_html(payload) if html else None,
+                "tables": [
+                    {"headers": list(t.headers), "rows": {k: list(v) for k, v in t.rows.items()}}
+                    for t in scrape.html_tables(payload)
+                ]
+                if html
+                else None,
+            }
+        )
+    files["parsers/inputs.json"] = rating_profile.stable_json_bytes(
+        {"generated_at": PARSE_CLOCK, "catalog_version": PARSE_CATALOG_VERSION, "fixtures": fixtures}
+    )
+    cases = []
+    for name, key, fixture, replacements, inline in PARSE_CASES:
+        payload = (FIXTURE_DIR / fixture).read_bytes() if fixture else inline.encode()
+        for old, new, count in replacements:
+            new_bytes = new if isinstance(new, bytes) else new.encode()
+            changed = payload.replace(old.encode(), new_bytes, count)
+            if changed == payload:
+                raise SystemExit(f"case {name}: {old!r} is not in {fixture}")
+            payload = changed
+        profiles, error = parse_page(key, payload)
+        case = {
+            "name": name,
+            "provider": key,
+            "fixture": fixture,
+            "payload": inline,
+            "replacements": [{"old": old, "new": as_text(new), "count": count} for old, new, count in replacements],
+            "sha256": hashlib.sha256(payload).hexdigest(),
+        }
+        case.update({"error": error} if error else {"profiles": profiles})
+        cases.append(case)
+    files["parsers/cases.json"] = rating_profile.stable_json_bytes(cases)
+    files["parsers/utility-vectors.json"] = utility_vectors()
+    return files
+
+
+UTILITY_HTML = [
+    "<html><body><p>a<![CDATA[b]]>c</p></body></html>",
+    "<html><body><svg><text><![CDATA[q]]></text></svg>z</body></html>",
+    "\ufeff<html><body>x</body></html>",
+    "<html><body><table>stray<tr><td>a</td><td>b</td></tr></table></body></html>",
+    "<html><body><template><p>t</p></template><noscript>ns</noscript><textarea>ta</textarea>"
+    "<ruby>r<rt>rt</rt><rp>(</rp></ruby></body></html>",
+    "<html><body>a&nbsp;b \x00 c\x0cd&amp;e&lt;f &#8212; &euro;</body></html>",
+    "<html><head><title>T</title><style>s</style><script>j<b>x</b></script></head><body>B<!-- c -->C</body></html>",
+    "<html><body>$<span>6.95</span>/TB<br/>next  \n\t line \u2003 em</body></html>",
+    "<html><body><table><tr><th>Item</th><th>Price</th></tr><tr><td colspan=2>Section</td></tr>"
+    "<tr><td>Storage </td><td> $1 <span>/</span> TB</td></tr><tr><td>storage</td><td>dup</td></tr>"
+    "<tr><td>Nested</td><td><table><tr><td>x</td><td>y</td></tr><tr><td>p</td><td>q</td></tr></table></td></tr>"
+    "</table><table><tbody></tbody></table><table><caption>c</caption><tr><td>A</td><td>B</td></tr></table>"
+    "</body></html>",
+    "<html><body><table><thead><tr><td></td><td>Pay as You Go</td></tr></thead>"
+    "<tbody><tr><td>Price\u00a0per TB</td><td><p><span>$7.99</span>/month</p></td></tr></tbody></table>"
+    "<p>after<td>stray cell</td></p></body></html>",
+    "<html><body><ul><li>one<li>two</ul><p>para<p>graph<div>block</div></body></html>",
+    "<html><body><p>caf\u00e9 \u20ac5 \U0001F600</p></body></html>",
+    # Tags the HTML5 tree builder ignores or converts where lxml builds elements (or the reverse): the string
+    # boundaries must come out as lxml's.
+    "<html><body><div>a<td class='x>y'>b<tr>c&amp;d<caption>e</div></body></html>",
+    "<html><body><div>a</p>b</br>c</div></body></html>",
+    "<html><body><div>a</span>b</div></body></html>",
+    "<html><body><div>a<body>b<html lang=en>c<head>d</div></body></html>",
+    "<html><body><div>a</body>b</div></body></html>",
+    "<html><body><div>a</html>b</div></body></html>",
+    "<html><body><form>x<div>a<form>b</div></form></body></html>",
+    "<html><body><title>t<td>u</title><textarea>v<td>w</textarea></body></html>",
+]
+UTILITY_STRINGS = [
+    "", "plain", "it's", 'say "hi"', "both ' and \"", "back\\slash", "tab\tnew\nline\rret",
+    "\x00\x1f\x7f\x85\xa0\xad", "caf\u00e9 \u20ac", "\u200b\u2028\u3000\ufeff\ue000", "\U0001F600\U000E0001",
+    "  \t lead and trail \u00a0\u2003\x1c ", "a\r\nb\rc\nd\x0be\x0cf\x1cg\x1dh\x1ei\x85j\u2028k\u2029l\n",
+    "\n\nx\n", "|a| b |c|", "||", "\u0130STANBUL KELVIN \u212a", "MiXeD Case \u00c9",
+]
+UTILITY_REGEX = [
+    (r"a\s+b", 0, "a\x85\x1c b"),
+    (r"a\s+b", 0, "a\u2003\u00a0b"),
+    (r"a[\s]+b", 0, "a\x1fb"),
+    (r"a[^\s]b", 0, "a\x1fb"),
+    (r"(k+)", re.IGNORECASE, "x\u212aKk"),
+    (r"(s+)", re.IGNORECASE, "\u017fSs"),
+    (r"(caf\u00e9)", re.IGNORECASE, "CAF\u00c9"),
+    (r"B2\b(.)", 0, "B2_ B2\u00e9 B2 x"),
+    (r"(.{0,3}?)c", 0, "abc"),
+    (r"a.b", 0, "a\nb a\rb"),
+    (r"(a.b)", re.DOTALL, "a\nb"),
+    (r"(?:(?!X|\$).){0,5}?(Y)", 0, "aaY"),
+    (r"(?:(?!X|\$).){0,5}?(Y)", 0, "aXY"),
+    (r"\$\s*([0-9.]+)", 0, "cost $ 6.95/TB"),
+    (r"(\w+)", 0, "\u00e9t\u00e9_1 x"),
+    (r"(\d+)", 0, "\u0663\u0664 12"),
+    (r"^(b)", re.MULTILINE, "a\nb"),
+    (r"(\S+)", 0, "\x85word\x1c"),
+    (r"x\Z", 0, "x\n"),
+]
+UTILITY_BYTES = [
+    b"plain", b"\xef\xbb\xbfbom", b"caf\xc3\xa9", b"\xff", b"a\x80b", b"\xc3", b"\xe2\x82", b"\xe2x",
+    b"\xe2\x82x", b"\xe0\x80\x80", b"\xed\xa0\x80", b"\xf0\x9f\x98", b"\xf0\x9f\x98\x80", b"\xf4\x90\x80\x80",
+    b"\xc0\xaf", b"ok\xf5\x80tail",
+]
+
+
+def utility_vectors() -> bytes:
+    def strict(raw: bytes):
+        try:
+            return {"text": raw.decode()}
+        except UnicodeDecodeError as exc:
+            return {"error": f"{type(exc).__name__}: {exc}"}
+
+    def search(pattern: str, flags: int, subject: str):
+        match = re.search(pattern, subject, flags)
+        if match is None:
+            return None
+        return match.group(match.re.groups and 1 or 0)
+
+    def tables(html: str):
+        return [
+            {"headers": list(t.headers), "rows": {k: list(v) for k, v in t.rows.items()}}
+            for t in scrape.html_tables(html.encode())
+        ]
+
+    vectors = {
+        "html": [
+            {"html": h, "text": scrape.text_from_html(h.encode()), "tables": tables(h)} for h in UTILITY_HTML
+        ],
+        "strings": [
+            {
+                "s": s,
+                "repr": repr(s),
+                "strip": s.strip(),
+                "collapse": re.sub(r"\s+", " ", s),
+                "splitlines": s.splitlines(),
+                "markdown_cells": [c.strip() for c in s.strip().strip("|").split("|")],
+                "lower_finds": {w: s.lower().find(w) for w in ("istanbul", "kelvin k", "mixed case", "mixed")},
+            }
+            for s in UTILITY_STRINGS
+        ],
+        "regex": [
+            {
+                "pattern": p,
+                "ignore_case": bool(f & re.IGNORECASE),
+                "dot_all": bool(f & re.DOTALL),
+                "multiline": bool(f & re.MULTILINE),
+                "subject": subj,
+                "match": search(p, f, subj),
+            }
+            for p, f, subj in UTILITY_REGEX
+        ],
+        "decode": [
+            {"hex": raw.hex(), "strict": strict(raw), "replace": raw.decode("utf-8", errors="replace")}
+            for raw in UTILITY_BYTES
+        ],
+    }
+    return rating_profile.stable_json_bytes(vectors)
+
+
 def generate(target: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="price-bot-goldens-") as name:
         tmp = Path(name)
@@ -388,6 +650,9 @@ def generate(target: Path) -> None:
                 shutil.copyfile(source / rel, destination)
     (target / "decimal-vectors.json").write_bytes(decimal_vectors())
     (target / "json-escapes.json").write_bytes(json_escapes())
+    for rel, content in parser_goldens().items():
+        (target / rel).parent.mkdir(parents=True, exist_ok=True)
+        (target / rel).write_bytes(content)
 
 
 def golden_files(root: Path) -> dict[str, bytes]:
@@ -395,7 +660,9 @@ def golden_files(root: Path) -> dict[str, bytes]:
         *(f"artifacts/{rel}" for rel in ARTIFACTS),
         *(f"sqlite/{rel}" for rel in SQLITE_ARTIFACTS),
     ]
-    files += ["decimal-vectors.json", "json-escapes.json"]
+    files += ["decimal-vectors.json", "json-escapes.json", "parsers/inputs.json", "parsers/cases.json"]
+    files += ["parsers/utility-vectors.json"]
+    files += [f"parsers/{key}.{kind}.json" for key in PAGE_PROVIDERS for kind in ("profiles", "text")]
     return {rel: (root / rel).read_bytes() if (root / rel).exists() else b"" for rel in files}
 
 

@@ -1,7 +1,8 @@
 # Copyright (c) 2026 Valkyrian Labs LLC
 #
 # GoogleTest suite. Every test runs in milliseconds: no network, no sleeps, no child processes. The goldens under
-# tests/goldens/ are Python reference output (tests/goldens/regenerate.py writes them).
+# tests/goldens/ are Python reference output (tests/goldens/regenerate.py writes them); the page parsers read the
+# committed real-page fixtures under tests/fixtures/providers/.
 pricebot_tests = executable('pricebot-tests',
   files(
     'test_decimal.cpp',
@@ -9,9 +10,13 @@ pricebot_tests = executable('pricebot-tests',
     'test_goldens.cpp',
     'test_json.cpp',
     'test_models.cpp',
+    'test_parse_utilities.cpp',
   ),
   dependencies: [pricebot_parse_dep, gtest_dep],
-  cpp_args: ['-DPRICEBOT_GOLDENS_DIR="' + meson.project_source_root() / 'tests' / 'goldens' + '"'],
+  cpp_args: [
+    '-DPRICEBOT_GOLDENS_DIR="' + meson.project_source_root() / 'tests' / 'goldens' + '"',
+    '-DPRICEBOT_FIXTURES_DIR="' + meson.project_source_root() / 'tests' / 'fixtures' / 'providers' + '"',
+  ],
   install: false,
 )
 
