@@ -1,13 +1,7 @@
 ARGS ?=
 PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 
-.PHONY: install uninstall publish-static lint test
-
-install:
-	bash deploy/install.sh $(ARGS)
-
-uninstall:
-	bash deploy/uninstall.sh $(ARGS)
+.PHONY: publish-static lint test
 
 publish-static:
 	price-bot mirror-artifacts $(ARGS)

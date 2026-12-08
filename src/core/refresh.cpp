@@ -94,9 +94,16 @@ RefreshReport refresh(const RefreshServices& services, const RefreshOptions& opt
     const std::vector<std::string> providers = selected_providers(options.provider);
     report.catalog_version = catalog_version_at(services.clock.now());
 
+    const auto stopping = [&] { return options.stop_requested && options.stop_requested(); };
+
     for (const std::string& key : providers) {
         const sources::Source& source = *sources::find(key);
         ProviderRefresh outcome{.provider = key};
+        if (stopping()) {
+            outcome.outcome = RefreshOutcome::stopped;
+            report.providers.push_back(std::move(outcome));
+            continue;
+        }
         StateLoad previous = services.state.load(key);
         outcome.state_problem = previous.problem;
         ProviderState state = previous.state.value_or(ProviderState{.provider = key});
@@ -146,8 +153,13 @@ RefreshReport refresh(const RefreshServices& services, const RefreshOptions& opt
             outcome.outcome = RefreshOutcome::stored;
             outcome.snapshot_sha256 = sha;
         } catch (...) {
-            outcome.error = truncate_code_points(describe(std::current_exception()), kMaxErrorCodePoints);
             outcome.profile_count = 0;
+            if (stopping()) {
+                outcome.outcome = RefreshOutcome::stopped;
+                report.providers.push_back(std::move(outcome));
+                continue;
+            }
+            outcome.error = truncate_code_points(describe(std::current_exception()), kMaxErrorCodePoints);
             const std::string now = iso_utc(services.clock.now());
             const bool already_failing = state.latest_attempt && state.latest_attempt->status == AttemptStatus::failed &&
                                          state.latest_attempt->failing_since;

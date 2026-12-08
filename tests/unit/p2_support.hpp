@@ -6,11 +6,14 @@
 #include "pricebot/clock.hpp"
 #include "pricebot/json.hpp"
 #include "pricebot/sources.hpp"
+#include "pricebot/stop.hpp"
 #include "pricebot/transport.hpp"
 
 #include <algorithm>
 #include <cstdlib>
+#include <functional>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <set>
@@ -50,7 +53,8 @@ private:
     std::filesystem::path path_;
 };
 
-// A clock that reads what it is set to; sleeping moves it forward instead of waiting.
+// A clock that reads what it is set to; sleeping and waiting move it forward instead of waiting. on_wait runs after
+// each wait_for has moved the time (the daemon's waits), so a test can change the world or request a stop there.
 class FakeClock final : public Clock {
 public:
     explicit FakeClock(std::string_view iso = "2026-12-07T12:00:00Z") { set(iso); }
@@ -64,11 +68,22 @@ public:
         now_ += duration;
         slept_.push_back(duration);
     }
+    bool wait_for(std::chrono::seconds duration, const StopSignal& stop) const override {
+        if (stop.stop_requested()) return true;
+        now_ += duration;
+        waited_.push_back(duration);
+        if (on_wait) on_wait(waited_.size());
+        return stop.stop_requested();
+    }
     [[nodiscard]] const std::vector<std::chrono::seconds>& slept() const { return slept_; }
+    [[nodiscard]] const std::vector<std::chrono::seconds>& waited() const { return waited_; }
+
+    std::function<void(std::size_t wait_number)> on_wait;
 
 private:
     mutable Seconds now_{};
     mutable std::vector<std::chrono::seconds> slept_;
+    mutable std::vector<std::chrono::seconds> waited_;
 };
 
 // Serves each provider's real-page fixture at its live URL, and each AWS offer at its offer URL (the region's offer
@@ -183,6 +198,8 @@ public:
             .transport = [this] { return std::make_unique<SharedWeb>(web); },
             .clock = &clock,
             .scratch_dir = dir_ / "scratch",
+            .stop = &stop,
+            .random_unit = [this] { return random_unit; },
         };
         const int code = cli::run(args, environment, out, err, services);
         return {code, out.str(), err.str()};
@@ -190,11 +207,19 @@ public:
 
     FakeWeb web;
     FakeClock clock;
+    StopSignal stop;
+    double random_unit{0.5};  // the jitter's draw: 0.5 is no jitter at all
     cli::Environment environment;
 
 private:
     const TempDir& dir_;
 };
+
+inline void write_file(const std::filesystem::path& path, std::string_view bytes) {
+    std::ofstream out(path, std::ios::binary);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    if (!out) throw std::runtime_error("cannot write " + path.string());
+}
 
 // Every regular file under `root`, by relative path, with its bytes.
 inline std::map<std::string, std::string> tree(const std::filesystem::path& root) {

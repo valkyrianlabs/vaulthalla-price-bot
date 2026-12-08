@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -33,9 +34,14 @@ struct RefreshServices {
 
 struct RefreshOptions {
     std::optional<std::string> provider;  // only this one (--provider)
+    // Asked before each provider and after a failed attempt (the daemon's stop signal). Once it returns true, the
+    // providers not yet started are not attempted, and an attempt that failed is not recorded as a failure (a
+    // shutdown that aborted a download says nothing about the source): both report RefreshOutcome::stopped and leave
+    // their state as it was.
+    std::function<bool()> stop_requested{};
 };
 
-enum class RefreshOutcome { manual, stored, failed };
+enum class RefreshOutcome { manual, stored, failed, stopped };
 
 struct ProviderRefresh {
     std::string provider;
