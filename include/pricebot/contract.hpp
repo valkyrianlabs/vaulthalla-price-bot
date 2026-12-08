@@ -23,6 +23,7 @@ namespace exit_code {
 inline constexpr int kStopped = 0;      // stopped by SIGTERM or SIGINT
 inline constexpr int kUsage = 64;       // EX_USAGE: bad arguments
 inline constexpr int kLockHeld = 75;    // EX_TEMPFAIL: another process holds the state directory's lock
+inline constexpr int kCannotConfine = 77;  // EX_NOPERM: cannot confine itself (host/sandbox.hpp); nothing was fetched
 inline constexpr int kConfig = 78;      // EX_CONFIG: bad environment, key or provider list; a restart will not help
 }  // namespace exit_code
 

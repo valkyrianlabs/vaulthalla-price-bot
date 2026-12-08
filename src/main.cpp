@@ -4,6 +4,7 @@
 // supervising process: docs/runtime-contract.md.
 #include "pricebot/cli.hpp"
 #include "pricebot/host/curl_transport.hpp"
+#include "pricebot/host/sandbox.hpp"
 #include "pricebot/stop.hpp"
 
 #include <iostream>
@@ -24,6 +25,7 @@ int main(int argc, char** argv) {
         .scratch_dir = {},
         .stop = &stop,
         .random_unit = {},
+        .confine = host::sandbox::apply,
     };
     return cli::run(args, cli::process_environment(), std::cout, std::cerr, services);
 }

@@ -42,6 +42,8 @@ gumbo_dep = subproject('gumbo-parser', default_options: third_party_options).get
 # ╭────────────────────────────────── LIBRARIES ─────────────────────────────────╮
 
 inc = include_directories('include')
+# Every target below sets implicit_include_directories: false. Meson would otherwise put the source root on the include
+# path, where the VERSION file stands in for the standard <version> header on a case-insensitive filesystem (macOS).
 
 # The commit, for --version and the daemon's health.json. Hex only: it lands in a string literal.
 build_commit = get_option('commit').strip().to_lower()
@@ -70,6 +72,7 @@ pricebot_core_lib = static_library('pricebot_core',
     'src/core/version.cpp',
   ),
   include_directories: inc,
+  implicit_include_directories: false,
   cpp_args: ['-DPRICEBOT_VERSION="' + meson.project_version() + '"', '-DPRICEBOT_COMMIT="' + build_commit + '"'],
   dependencies: [json_dep],
   install: false,
@@ -101,6 +104,7 @@ pricebot_parse_lib = static_library('pricebot_parse',
     'src/parse/text.cpp',
   ),
   include_directories: inc,
+  implicit_include_directories: false,
   dependencies: [pricebot_core_dep, pcre2_dep, gumbo_dep],
   install: false,
 )
@@ -118,15 +122,18 @@ if not meson.is_subproject()
   # ╭──────────────────────── HOST LIBRARY (daemon only) ──────────────────────╮
   # The hosted daemon's Transport (libcurl) and Ed25519 signer/verifier (OpenSSL libcrypto), from the system through
   # dependency(): never built as a subproject, so the server inherits neither (it injects its own transport and key-slot
-  # signer). THIRD_PARTY.md lists them as host-only dependencies.
+  # signer). THIRD_PARTY.md lists them as host-only dependencies. Also the self-confinement (Landlock and a seccomp
+  # filter, through raw system calls and classic BPF: no further library).
   curl_dep = dependency('libcurl', version: '>= 7.85.0')  # CURLOPT_PROTOCOLS_STR
   libcrypto_dep = dependency('libcrypto', version: '>= 3.0.0')  # EVP_PKEY_is_a, EVP_PKEY_CTX_new_from_name
   pricebot_host_lib = static_library('pricebot_host',
     files(
       'src/host/curl_transport.cpp',
       'src/host/openssl_signing.cpp',
+      'src/host/sandbox.cpp',
     ),
     include_directories: inc,
+    implicit_include_directories: false,
     dependencies: [pricebot_core_dep, curl_dep, libcrypto_dep],
     install: false,
   )
@@ -142,6 +149,7 @@ if not meson.is_subproject()
   pricebot_cli_lib = static_library('pricebot_cli',
     files('src/cli/cli.cpp', 'src/cli/daemon.cpp'),
     include_directories: inc,
+    implicit_include_directories: false,
     dependencies: [pricebot_parse_dep, pricebot_host_dep],
     install: false,
   )
@@ -152,6 +160,7 @@ if not meson.is_subproject()
   )
 
   executable('vaulthalla-price-bot', files('src/main.cpp'),
+    implicit_include_directories: false,
     dependencies: [pricebot_cli_dep],
     install: true,
   )

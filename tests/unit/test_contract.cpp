@@ -246,7 +246,7 @@ TEST(Contract, PrintsOneLineOfJson) {
     ASSERT_TRUE(result.out.ends_with("\n"));
     EXPECT_EQ(std::count(result.out.begin(), result.out.end(), '\n'), 1);
     const json::Value document = json::parse(result.out);
-    EXPECT_EQ(document.size(), 6u);
+    EXPECT_EQ(document.size(), 7u);
     EXPECT_EQ(document.at("contract"), 1);
     EXPECT_EQ(document.at("artifact_format"), "1.0");
     EXPECT_EQ(document.at("bundle"), "1.0");
@@ -259,6 +259,14 @@ TEST(Contract, PrintsOneLineOfJson) {
     EXPECT_EQ(document.at("commands"), json::parse(R"(["run","refresh","publish","validate","check-sources","keygen","contract"])"));
     EXPECT_EQ(document.at("artifact_format"), Manifest{}.schema_version);
     EXPECT_EQ(document.at("bundle"), std::string(kBundleSchemaVersion));
+#if defined(__linux__)
+    EXPECT_EQ(document.at("sandbox"), "landlock+seccomp");
+#else
+    EXPECT_EQ(document.at("sandbox"), "none");
+#endif
+    // Keys sorted, so the line is stable.
+    EXPECT_TRUE(contains(result.out, R"("contract":1,"sandbox":")")) << result.out;
+    EXPECT_TRUE(bot.policies.empty());  // printing confines nothing
     EXPECT_EQ(bot.run({"contract", "--json"}).code, 2);
 }
 

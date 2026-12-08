@@ -2,6 +2,7 @@
 #pragma once
 
 #include "pricebot/clock.hpp"
+#include "pricebot/host/sandbox.hpp"
 #include "pricebot/json.hpp"
 #include "pricebot/parser.hpp"
 #include "pricebot/publish.hpp"
@@ -119,6 +120,7 @@ struct HealthInputs {
     bool published{false};  // the latest cycle published (false: nothing could be published)
     bool starting{false};   // no cycle has finished yet; with nothing published the status is "starting"
     sources::Coverage coverage{};  // the live providers listed under "providers"
+    host::sandbox::Report sandbox{};  // the confinement in force
 };
 
 // health.json, as written to <public_dir>/health.json and served at /health:
@@ -129,13 +131,15 @@ struct HealthInputs {
 //    "started_at": "...", "updated_at": "...", "last_refresh_at": "..." | null, "last_publish_at": "..." | null,
 //    "expires_at": "..." | null, "next_refresh_at": "..." | null,
 //    "providers": {"<provider>": {"status": "ok" | "failing" | "never_fetched" | "manual",
-//                                 "retrieved_at": "..." | null, "failing_since": "..." | null}, ...}}
+//                                 "retrieved_at": "..." | null, "failing_since": "..." | null}, ...},
+//    "sandbox": {"landlock_abi": 4, "network_rules": true, "seccomp": true}}
 //
 // Per covered live provider (and every manual one): its latest attempt (ok or failing), retrieved_at of its latest
 // successful fetch, failing_since while it fails; providers the coverage leaves out are not listed. status is
 // "starting" before the first cycle has finished when nothing is being served yet, "ok" when the latest cycle published
 // and every covered live provider's latest attempt succeeded, "degraded" when it published but some did not, "failing"
-// when nothing could be published. Times are ISO 8601 UTC.
+// when nothing could be published. Times are ISO 8601 UTC. "sandbox" is what confines the process (host/sandbox.hpp
+// Report): the kernel's Landlock ABI, whether Landlock's TCP rules are applied, whether the seccomp filter is on.
 // Never error text, host paths or anything secret: it is public.
 [[nodiscard]] json::Value health_document(const HealthInputs& inputs, const StateStore& state);
 [[nodiscard]] Status health_status(const json::Value& document);
@@ -149,6 +153,7 @@ struct Config {
     std::chrono::seconds interval{kDefaultInterval};
     std::size_t keep_releases{kKeptReleases};
     sources::Coverage coverage{};  // PRICE_BOT_PROVIDERS: the live providers refreshed and published
+    host::sandbox::Report sandbox{};  // the confinement the caller applied (health.json "sandbox")
 };
 
 struct Services {

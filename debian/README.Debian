@@ -39,6 +39,12 @@ journal: journalctl -u vaulthalla-price-bot.
 A standalone unit and a Vaulthalla Server managed instance never share a
 state directory: the lock in the state directory refuses a second instance.
 
+Before its first request the bot confines itself with Landlock and a seccomp
+filter: it can write only under /var/lib/vaulthalla-price-bot, read only the
+resolver files and CA certificates besides, and connect only to ports 443 and
+53. It needs a kernel with Landlock enabled, as Ubuntu 24.04's is; without it
+the unit exits with status 77 and is not restarted (journalctl says why).
+
 Removing
 --------
 

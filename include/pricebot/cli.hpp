@@ -2,6 +2,7 @@
 #pragma once
 
 #include "pricebot/clock.hpp"
+#include "pricebot/host/sandbox.hpp"
 #include "pricebot/json.hpp"
 #include "pricebot/stop.hpp"
 #include "pricebot/transport.hpp"
@@ -50,11 +51,16 @@
 // run, refresh and publish hold an exclusive lock on <state>/vaulthalla-price-bot.lock, so a command run by hand never
 // interleaves with the daemon: the second one fails at once.
 //
-// Exit status of run (contract.hpp): 0 stopped by a signal; 64 usage error; 75 the lock is held; 78 configuration error
-// (environment, key, provider list); anything else a crash.
+// run, refresh and check-sources confine themselves (host/sandbox.hpp) before their first request or parse, and refuse
+// to go on when they cannot. publish, validate, keygen and contract fetch nothing and parse no pricing page: they read
+// files the bot wrote or a signed bundle, and are not confined.
+//
+// Exit status of run (contract.hpp): 0 stopped by a signal; 64 usage error; 75 the lock is held; 77 cannot confine
+// itself; 78 configuration error (environment, key, provider list); anything else a crash.
 // Every other command: 0 success; 1 a provider failed (refresh, after saving the ones that worked), a source failed to
-// parse (check-sources), publish/validate/keygen failed, a configuration error, or the lock is held; 2 a usage error
-// (an unknown --provider or one PRICE_BOT_PROVIDERS leaves out included), or refresh without --live.
+// parse (check-sources), publish/validate/keygen failed, a configuration error, the lock is held, or refresh or
+// check-sources cannot confine itself; 2 a usage error (an unknown --provider or one PRICE_BOT_PROVIDERS leaves out
+// included), or refresh without --live.
 namespace vh::pricebot::cli {
 
 using Environment = std::map<std::string, std::string>;
@@ -68,13 +74,16 @@ struct Services {
     // Null/empty: a stop that is never requested, and a seeded std::mt19937_64.
     const StopSignal* stop{nullptr};
     std::function<double()> random_unit{};
+    // Confines the process to a policy (host::sandbox::apply in the executable). Empty: no confinement exists, so the
+    // commands that need it refuse to run.
+    std::function<host::sandbox::Report(const host::sandbox::Policy&)> confine{};
 };
 
 int run(const std::vector<std::string>& args, const Environment& environment, std::ostream& out, std::ostream& err,
         const Services& services);
 
 // {"contract": 1, "artifact_format": "1.0", "bundle": "1.0", "version": "<x.y.z>", "commit": "<hex>" | null,
-//  "commands": [...]}: what `contract` prints (sorted keys, one line).
+//  "commands": [...], "sandbox": "landlock+seccomp" | "none"}: what `contract` prints (sorted keys, one line).
 [[nodiscard]] json::Value contract_document();
 
 // The configuration variables above, as set in this process (a variable set to "" included).

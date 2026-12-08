@@ -14,6 +14,15 @@
 // second of a stop request even while no data arrives (libcurl's progress callback), and none starts after one.
 namespace vh::pricebot::host {
 
+// Where libcurl looks for CA certificates by default (CURLINFO_CAINFO, CURLINFO_CAPATH; empty when it has none). Also
+// initialises libcurl, and through it OpenSSL's configuration: the sandbox (sandbox.hpp) asks before confining, so
+// neither is read afterwards.
+struct CaLocations {
+    std::string file;
+    std::string path;
+};
+[[nodiscard]] CaLocations default_ca_locations();
+
 class CurlTransport final : public Transport {
 public:
     static constexpr long kMaxRedirects = 5;

@@ -97,6 +97,18 @@ FetchFailure::Kind kind_of(CURLcode code) {
 
 }  // namespace
 
+CaLocations default_ca_locations() {
+    global_init();
+    CaLocations out;
+    const std::unique_ptr<CURL, EasyFree> curl(curl_easy_init());
+    if (!curl) return out;
+    char* text = nullptr;
+    if (curl_easy_getinfo(curl.get(), CURLINFO_CAINFO, &text) == CURLE_OK && text != nullptr) out.file = text;
+    text = nullptr;
+    if (curl_easy_getinfo(curl.get(), CURLINFO_CAPATH, &text) == CURLE_OK && text != nullptr) out.path = text;
+    return out;
+}
+
 CurlTransport::CurlTransport(const StopSignal* stop)
     : user_agent_("vaulthalla-price-bot/" + std::string(version())), stop_(stop) {
     global_init();
