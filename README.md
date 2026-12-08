@@ -310,15 +310,42 @@ exported `DATABASE_URL`. Point it at a throwaway database, never the shared serv
 ## C++ port (in progress)
 
 The bot is being ported to C++ (vaulthalla-server#547): libraries `pricebot-core` and `pricebot-parse` that the server
-consumes as a Meson subproject, and the hosted daemon `vaulthalla-price-bot`. The Python package stays the reference
-until the port replaces it. Layout: `meson.build`, `include/pricebot/`, `src/`, `tests/unit/` (GoogleTest),
-`tests/goldens/` (Python reference output the C++ must reproduce byte for byte), `subprojects/` (hash-pinned wraps;
-see `THIRD_PARTY.md`).
+consumes as a Meson subproject, and the hosted daemon `vaulthalla-price-bot` with its host-only library `pricebot_host`
+(libcurl and OpenSSL; never built as a subproject). The Python package stays the reference until the port replaces it.
+Layout: `meson.build`, `include/pricebot/`, `src/`, `tests/unit/` (GoogleTest), `tests/goldens/` (Python reference
+output the C++ must reproduce byte for byte), `subprojects/` (hash-pinned wraps; see `THIRD_PARTY.md`).
 
 ```bash
 meson setup build && meson compile -C build && meson test -C build
 .venv/bin/python tests/goldens/regenerate.py --check   # the goldens still match the Python reference
 ```
+
+Building the daemon needs libcurl and OpenSSL development files (`libcurl4-openssl-dev libssl-dev` on Debian/Ubuntu).
+
+### The daemon's commands
+
+```bash
+vaulthalla-price-bot keygen                        # new Ed25519 key pair; never overwrites; private key 0600
+vaulthalla-price-bot refresh --live                # fetch, parse and store every provider; exit 1 if any failed
+vaulthalla-price-bot publish --out public/v1       # signed artifacts from the stored state, then validated
+vaulthalla-price-bot validate public/v1            # against PRICE_BOT_SIGNING_PUBLIC_KEY_PATH or --public-key
+vaulthalla-price-bot check-sources --fixture-dir tests/fixtures/providers   # or --live; stores nothing
+vaulthalla-price-bot --version
+```
+
+`refresh` and `check-sources` take `--provider KEY`. Configuration is the environment (no `.env` file is read):
+`PRICE_BOT_STATE_DIR` (default `data/state`), `PRICE_BOT_PUBLIC_DIR` (`public/v1`), `PRICE_BOT_SIGNING_PRIVATE_KEY_PATH`
+(`.secrets/ed25519.key`), `PRICE_BOT_SIGNING_PUBLIC_KEY_PATH` (`.secrets/ed25519.pub`), `PRICE_BOT_LIVE`. Refresh,
+fallback, freshness and expiry follow the sections above, with no database: each provider's latest successful profiles,
+fetch time, payload and latest attempt live in `state/<provider>.json` (format in `include/pricebot/state.hpp`),
+replaced atomically. Only the compiled-in source URLs are ever fetched. The AWS offers are trimmed by a streaming pass
+(`include/pricebot/aws_offers.hpp`) that never holds a raw offer file in memory.
+
+`publish` writes what the Python publisher writes, byte for byte for the same state and clock (signatures too), less
+two parts the server never reads: `catalog/full.json.zst` (and the manifest's `full_catalog`) and `schemas/` (and the
+manifest's `schemas`). It adds `public-key.pem`, and removes profile files an earlier publish wrote that the new
+manifest no longer lists. `tests/goldens/keys/TEST-ONLY-ed25519.*` is a test key derived from a public seed: never use
+it for anything else.
 
 ## Accuracy caveats
 

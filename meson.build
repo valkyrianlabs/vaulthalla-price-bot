@@ -4,7 +4,8 @@
 # the reference for behaviour and the artifact format until the port replaces it; nothing here reads or builds it.
 #
 # Two libraries for the server to consume as a subproject (`pricebot-core`, `pricebot-parse`) and the hosted daemon
-# `vaulthalla-price-bot`. As a subproject only the libraries are built: no executable, no tests, nothing installed.
+# `vaulthalla-price-bot` with its host-only library (`pricebot_host`: libcurl and OpenSSL). As a subproject only the
+# two libraries are built: no host library, no executable, no tests, nothing installed.
 project('vaulthalla-price-bot', 'cpp',
   version: '0.1.0',
   meson_version: '>= 1.3.0',
@@ -42,14 +43,23 @@ gumbo_dep = subproject('gumbo-parser', default_options: third_party_options).get
 
 inc = include_directories('include')
 
-# Models, exact decimal, stable JSON, the profile constructors and the Parser interface (later: refresh and fallback,
-# state store, publish/sign/validate).
+# Models, exact decimal, stable JSON, the profile constructors; the Parser, Transport, Signer/Verifier, Clock and
+# StateStore interfaces; the compiled-in sources, the AWS offer trimming, refresh with fallback, the file state store,
+# publish and validate; SHA-256 and base64. No dependency beyond nlohmann/json and the C++ and POSIX libraries.
 pricebot_core_lib = static_library('pricebot_core',
   files(
+    'src/core/aws_offers.cpp',
+    'src/core/clock.cpp',
     'src/core/decimal.cpp',
+    'src/core/digest.cpp',
+    'src/core/files.cpp',
     'src/core/json.cpp',
     'src/core/models.cpp',
     'src/core/profile_builder.cpp',
+    'src/core/publish.cpp',
+    'src/core/refresh.cpp',
+    'src/core/sources.cpp',
+    'src/core/state.cpp',
     'src/core/version.cpp',
   ),
   include_directories: inc,
@@ -98,8 +108,44 @@ meson.override_dependency('pricebot-parse', pricebot_parse_dep)
 # ╭────────────────────────────── EXECUTABLE, TESTS ─────────────────────────────╮
 
 if not meson.is_subproject()
-  executable('vaulthalla-price-bot', files('src/main.cpp'),
+  # ╭──────────────────────── HOST LIBRARY (daemon only) ──────────────────────╮
+  # The hosted daemon's Transport (libcurl) and Ed25519 signer/verifier (OpenSSL libcrypto), from the system through
+  # dependency(): never built as a subproject, so the server inherits neither (it injects its own transport and key-slot
+  # signer). THIRD_PARTY.md lists them as host-only dependencies.
+  curl_dep = dependency('libcurl', version: '>= 7.85.0')  # CURLOPT_PROTOCOLS_STR
+  libcrypto_dep = dependency('libcrypto', version: '>= 3.0.0')  # EVP_PKEY_is_a, EVP_PKEY_CTX_new_from_name
+  pricebot_host_lib = static_library('pricebot_host',
+    files(
+      'src/host/curl_transport.cpp',
+      'src/host/openssl_signing.cpp',
+    ),
+    include_directories: inc,
+    dependencies: [pricebot_core_dep, curl_dep, libcrypto_dep],
+    install: false,
+  )
+  # libcurl and libcrypto reach whatever links pricebot_host through the static library itself (Meson propagates a
+  # static library's external dependencies); naming them here as well would put -lcurl on the link line twice.
+  pricebot_host_dep = declare_dependency(
+    include_directories: inc,
+    link_with: pricebot_host_lib,
     dependencies: [pricebot_core_dep],
+  )
+
+  # The command line, as a library so the tests drive it in process.
+  pricebot_cli_lib = static_library('pricebot_cli',
+    files('src/cli/cli.cpp'),
+    include_directories: inc,
+    dependencies: [pricebot_parse_dep, pricebot_host_dep],
+    install: false,
+  )
+  pricebot_cli_dep = declare_dependency(
+    include_directories: inc,
+    link_with: pricebot_cli_lib,
+    dependencies: [pricebot_parse_dep, pricebot_host_dep],
+  )
+
+  executable('vaulthalla-price-bot', files('src/main.cpp'),
+    dependencies: [pricebot_cli_dep],
     install: true,
   )
 

@@ -15,6 +15,11 @@ byte for byte reproducible. Three daily refreshes run, then one publish through 
 * refresh 3, 2026-12-09T12:00:00Z: R2 fails again, everything else succeeds;
 * publish, 2026-12-09T12:30:00Z.
 
+AWS goes through the real offer download and trimming (``AwsS3Fetcher.fetch_live_bundle``,
+``build_extract_bundle``, ``download_offer_json``), with a fake client serving each region's offer
+from the committed snapshot fixture at its offer URL (``tests/support.py``'s fake web returns the
+fixture bundle instead, which would skip the trimming the C++ port reproduces).
+
 So R2 publishes its 2026-12-07 rates marked ``latest_attempt.status: failed`` with
 ``failing_since`` 2026-12-08, every other provider its 2026-12-09 rates, and the manual providers
 their rate-less profiles.
@@ -40,8 +45,16 @@ reference produces for it; AWS cases may compose a snapshot from the raw offer f
 ``tests/fixtures/aws_offers/``), and ``utility-vectors.json`` (the parse utilities and the Python str
 and ``re`` behaviour they rely on, over small edge-case inputs).
 
-The publish signs with a throwaway key made in a temporary directory. No key and no signature is
-written under tests/goldens/.
+``artifacts/`` (P2) is the whole published directory, signatures included, signed with the fixed
+TEST key under ``keys/`` (``TEST-ONLY-ed25519.key``: derived from a public seed, trusted by
+nothing). Ed25519 is deterministic, so the C++ publisher must reproduce every byte, signatures
+too. Two deliberate differences from the reference's publisher, both things the server never
+reads: no ``catalog/full.json.zst`` (and no ``full_catalog`` in the manifest) and no ``schemas/``
+(and no ``schemas`` in the manifest). The reference's own code writes the files; this script only
+leaves those two keys out of the manifest it dumps, hashes and signs. ``public-key.pem`` is the
+public key, as ``mirror-artifacts --include-public-key`` copies it. ``signing-vectors.json`` holds
+Ed25519 signatures of small messages with the same key; ``aws-trim.json`` is ``trim_offer`` over the
+raw offer fixtures.
 """
 
 from __future__ import annotations
@@ -77,6 +90,7 @@ from price_bot.db.store import Store  # noqa: E402
 from price_bot.providers import all_fetchers  # noqa: E402
 from price_bot.publish.artifacts import publish_catalog  # noqa: E402
 from price_bot.publish.freshness import apply_fetch_status  # noqa: E402
+from price_bot.publish.signing import sign_bytes  # noqa: E402
 from price_bot.scrape import parse as scrape  # noqa: E402
 
 from support import FakeWeb  # noqa: E402
@@ -89,19 +103,12 @@ REFRESHES = [
 ]
 PUBLISHED_AT = "2026-12-09T12:30:00Z"
 
-# A representative subset of the published tree: several providers, AWS with tiers and storage
-# rules, the failing provider, one manual provider, and the manifest (which lists all of them).
-ARTIFACTS = [
-    "manifest.json",
-    "profiles/aws-s3/us-east-1/standard.json",
-    "profiles/aws-s3/us-east-1/standard-ia.json",
-    "profiles/backblaze-b2/global/standard.json",
-    "profiles/cloudflare-r2/global/standard.json",
-    "profiles/digitalocean-spaces/global/standard.json",
-    "profiles/storj/global/standard.json",
-    "profiles/wasabi/global/pay-as-you-go.json",
-    "profiles/minio/operator/manual.json",
-]
+# The fixed TEST signing key (public seed; see the module docstring).
+TEST_KEY = GOLDENS / "keys" / "TEST-ONLY-ed25519.key"
+TEST_PUBLIC_KEY = GOLDENS / "keys" / "TEST-ONLY-ed25519.pub"
+# What the C++ publisher does not write (see the module docstring).
+NOT_PUBLISHED = ("catalog", "schemas")
+ORIGINAL_FETCH_LIVE_BUNDLE = aws_s3.AwsS3Fetcher.fetch_live_bundle
 SQLITE_ARTIFACTS = ["profiles/backblaze-b2/global/standard.json"]
 
 # The page parsers (P1): every input build_profiles sees besides the page, fixed.
@@ -224,6 +231,51 @@ AWS_CASES = [
 ]
 
 
+class ManifestWithoutUnreadParts(artifacts.Manifest):
+    """The reference's manifest, dumped without ``full_catalog`` and ``schemas`` (never read by the server)."""
+
+    def model_dump(self, **kwargs):
+        data = super().model_dump(**kwargs)
+        data.pop("full_catalog", None)
+        data.pop("schemas", None)
+        return data
+
+
+class OfferClient:
+    """Serves each region's offer from the committed AWS snapshot fixture at its offer URL."""
+
+    def __init__(self) -> None:
+        bundle = json.loads((FIXTURE_DIR / "aws_s3.json").read_bytes())
+        self.offers = aws_offer_pages(bundle)
+
+    def download_to(self, url: str, sink, *, max_bytes: int) -> int:
+        body = self.offers[url]
+        if len(body) > max_bytes:
+            raise ValueError(f"{url} exceeded {max_bytes} bytes")
+        sink.seek(0)
+        sink.truncate()
+        sink.write(body)
+        return len(body)
+
+    def close(self) -> None:
+        pass
+
+
+def aws_offer_pages(bundle: dict) -> dict[str, bytes]:
+    """{offer URL: the region's offer from a snapshot, as stable_json_bytes writes it}."""
+    return {
+        aws_offer.offer_url(code, region): rating_profile.stable_json_bytes(offer)
+        for region, offers in bundle["regions"].items()
+        for code, offer in offers.items()
+    }
+
+
+def live_bundle(fetcher) -> dict:
+    """The real ``fetch_live_bundle`` (download, trim, validate) over ``OfferClient``."""
+    fetcher.client_factory = OfferClient
+    return ORIGINAL_FETCH_LIVE_BUNDLE(fetcher)
+
+
 class Clock:
     def __init__(self) -> None:
         self.now = ""
@@ -246,6 +298,11 @@ class ListStore:
 
 
 def settings(tmp: Path) -> Settings:
+    keys = tmp / "keys"
+    if not keys.exists():
+        keys.mkdir()
+        shutil.copyfile(TEST_KEY, keys / "ed25519.key")
+        shutil.copyfile(TEST_PUBLIC_KEY, keys / "ed25519.pub")
     return Settings(
         database_url=None,
         raw_dir=tmp / "raw",
@@ -282,6 +339,9 @@ def refresh_and_publish(tmp: Path) -> tuple[Path, list]:
     for module in (rating_profile, artifacts, aws_s3):
         monkeypatch.setattr(module, "utc_now_iso", clock)
     web = FakeWeb(monkeypatch)
+    monkeypatch.setattr(aws_s3.AwsS3Fetcher, "fetch_live_bundle", live_bundle)
+    monkeypatch.setattr(artifacts, "Manifest", ManifestWithoutUnreadParts)
+    monkeypatch.setattr(artifacts, "_write_schema", lambda path, model: None)
     try:
         latest: dict[str, list] = {}
         attempts: dict[str, list[tuple[str, str, str | None]]] = {}
@@ -320,6 +380,9 @@ def refresh_and_publish(tmp: Path) -> tuple[Path, list]:
         clock.now = PUBLISHED_AT
         out = tmp / "published"
         publish_catalog(None, ListStore(copy.deepcopy(profiles)), out, settings(tmp))
+        for name in NOT_PUBLISHED:
+            shutil.rmtree(out / name, ignore_errors=True)
+        shutil.copyfile(settings(tmp).signing_public_key_path, out / "public-key.pem")
 
         # One provider through the reference's store on a scratch SQLite file and back.
         sqlite_out = tmp / "published-sqlite"
@@ -331,9 +394,46 @@ def refresh_and_publish(tmp: Path) -> tuple[Path, list]:
             session.commit()
             stored = store.publishable_profiles(session)
         publish_catalog(None, ListStore(stored), sqlite_out, settings(tmp))
-        return out, [(out, ARTIFACTS, "artifacts"), (sqlite_out, SQLITE_ARTIFACTS, "sqlite")]
+        return out, [(out, tree_files(out), "artifacts"), (sqlite_out, SQLITE_ARTIFACTS, "sqlite")]
     finally:
         monkeypatch.undo()
+
+
+def tree_files(root: Path) -> list[str]:
+    return sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file())
+
+
+def signing_vectors(tmp: Path) -> bytes:
+    """Ed25519 signatures by the reference's signer (``sign_bytes``) with the TEST key."""
+    messages = [b"", b"vaulthalla", bytes(range(256)) * 4, (GOLDENS / "json-escapes.json").read_bytes()]
+    return rating_profile.stable_json_bytes(
+        [{"message_hex": m.hex(), "signature": sign_bytes(m, settings(tmp))} for m in messages]
+    )
+
+
+# trim_offer over the raw offer fixtures: (fixture, region). The wrong region keeps nothing.
+TRIM_CASES = [
+    ("AmazonS3-us-east-1.json", "us-east-1"),
+    ("AWSDataTransfer-us-east-1.json", "us-east-1"),
+    ("AmazonS3-eu-central-1.json", "eu-central-1"),
+    ("AWSDataTransfer-eu-central-1.json", "eu-central-1"),
+    ("AmazonS3-us-east-1.json", "us-west-2"),
+]
+
+
+def aws_trim() -> bytes:
+    cases = []
+    for name, region in TRIM_CASES:
+        offer = json.loads((OFFER_DIR / name).read_bytes())
+        url = aws_offer.offer_url(offer["offerCode"], region)
+        cases.append({"fixture": name, "region": region, "url": url,
+                      "trimmed": aws_offer.trim_offer(offer, region, url=url)})
+    try:
+        aws_offer.trim_offer({"offerCode": "AmazonEC2"}, "us-east-1")
+    except aws_offer.OfferExtractionError as exc:
+        cases.append({"offer": {"offerCode": "AmazonEC2"}, "region": "us-east-1",
+                      "error": f"{type(exc).__name__}: {exc}"})
+    return rating_profile.stable_json_bytes(cases)
 
 
 def plain(value: Decimal) -> str:
@@ -748,6 +848,7 @@ def generate(target: Path) -> None:
             # SQLAlchemy warns that SQLite stores Numeric as float: the point of sqlite/.
             warnings.simplefilter("ignore")
             _, trees = refresh_and_publish(tmp)
+        shutil.rmtree(target / "artifacts", ignore_errors=True)
         for source, files, subdir in trees:
             for rel in files:
                 destination = target / subdir / rel
@@ -755,17 +856,19 @@ def generate(target: Path) -> None:
                 shutil.copyfile(source / rel, destination)
     (target / "decimal-vectors.json").write_bytes(decimal_vectors())
     (target / "json-escapes.json").write_bytes(json_escapes())
+    with tempfile.TemporaryDirectory(prefix="price-bot-goldens-sign-") as name:
+        (target / "signing-vectors.json").write_bytes(signing_vectors(Path(name)))
+    (target / "aws-trim.json").write_bytes(aws_trim())
     for rel, content in parser_goldens().items():
         (target / rel).parent.mkdir(parents=True, exist_ok=True)
         (target / rel).write_bytes(content)
 
 
 def golden_files(root: Path) -> dict[str, bytes]:
-    files = [
-        *(f"artifacts/{rel}" for rel in ARTIFACTS),
-        *(f"sqlite/{rel}" for rel in SQLITE_ARTIFACTS),
-    ]
+    files = [f"artifacts/{rel}" for rel in tree_files(root / "artifacts")] if (root / "artifacts").exists() else []
+    files += [f"sqlite/{rel}" for rel in SQLITE_ARTIFACTS]
     files += ["decimal-vectors.json", "json-escapes.json", "parsers/inputs.json", "parsers/cases.json"]
+    files += ["signing-vectors.json", "aws-trim.json"]
     files += ["parsers/utility-vectors.json"]
     files += [f"parsers/{key}.{kind}.json" for key in PAGE_PROVIDERS for kind in ("profiles", "text")]
     files += [f"parsers/{key}.profiles.json" for key in (AWS_PROVIDER, *MANUAL_PROVIDERS)]
@@ -784,7 +887,7 @@ def main() -> int:
         fresh = Path(name)
         generate(fresh)
         expected, actual = golden_files(GOLDENS), golden_files(fresh)
-    differing = [rel for rel in expected if expected[rel] != actual[rel]]
+    differing = sorted(rel for rel in expected.keys() | actual.keys() if expected.get(rel) != actual.get(rel))
     for rel in differing:
         print(f"differs: tests/goldens/{rel}")
     return 1 if differing else 0

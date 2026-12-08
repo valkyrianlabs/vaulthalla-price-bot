@@ -372,14 +372,6 @@ ManifestProfileRef read_profile_ref(const json::Value& value, const std::string&
     return out;
 }
 
-std::map<std::string, std::string> read_string_map(const json::Value& value, const std::string& path) {
-    if (!value.is_object()) throw ModelError(path + ": expected an object");
-    std::map<std::string, std::string> out;
-    for (auto it = value.begin(); it != value.end(); ++it)
-        out.emplace(it.key(), ObjectReader::as_string(it.value(), path + "." + it.key()));
-    return out;
-}
-
 void read_kind(ObjectReader& r, std::string_view expected) {
     const std::string kind = r.string_or("kind", std::string(expected));
     if (kind != expected) throw ModelError(r.path("kind") + ": expected \"" + std::string(expected) + "\"");
@@ -394,6 +386,15 @@ void put(json::Value& object, std::string_view key, const std::optional<T>& valu
 
 void put(json::Value& object, std::string_view key, const std::optional<Decimal>& value) {
     if (value) object[std::string(key)] = value->to_string();
+}
+
+json::Value latest_attempt_json(const LatestAttempt& a) {
+    json::Value attempt = json::Value::object();
+    attempt["status"] = kAttemptStatuses.name(a.status);
+    attempt["attempted_at"] = a.attempted_at;
+    put(attempt, "failing_since", a.failing_since);
+    put(attempt, "error", a.error);
+    return attempt;
 }
 
 json::Value integrity_json(const Integrity& integrity) {
@@ -465,12 +466,7 @@ json::Value provenance_json(const Provenance& p) {
         out["source_snapshot_sha256"] = *p.source_snapshot_sha256 ? json::Value(**p.source_snapshot_sha256) : json::Value(nullptr);
     }
     if (p.latest_attempt) {
-        json::Value attempt = json::Value::object();
-        attempt["status"] = kAttemptStatuses.name(p.latest_attempt->status);
-        attempt["attempted_at"] = p.latest_attempt->attempted_at;
-        put(attempt, "failing_since", p.latest_attempt->failing_since);
-        put(attempt, "error", p.latest_attempt->error);
-        out["latest_attempt"] = std::move(attempt);
+        out["latest_attempt"] = latest_attempt_json(*p.latest_attempt);
     }
     return out;
 }
@@ -566,8 +562,6 @@ Manifest manifest_from_json(const json::Value& value) {
     if (!profiles.is_array()) throw ModelError(r.path("profiles") + ": expected an array");
     for (std::size_t i = 0; i < profiles.size(); ++i)
         out.profiles.push_back(models_detail::read_profile_ref(profiles[i], r.path("profiles") + "[" + std::to_string(i) + "]"));
-    out.full_catalog = models_detail::read_string_map(r.required("full_catalog"), r.path("full_catalog"));
-    out.schemas = models_detail::read_string_map(r.required("schemas"), r.path("schemas"));
     out.integrity = models_detail::read_integrity(r.optional("integrity", false), r.path("integrity"));
     r.finish();
     return out;
@@ -597,8 +591,6 @@ json::Value to_json(const Manifest& manifest) {
         profiles.push_back(std::move(entry));
     }
     out["profiles"] = std::move(profiles);
-    out["full_catalog"] = manifest.full_catalog;
-    out["schemas"] = manifest.schemas;
     out["integrity"] = models_detail::integrity_json(manifest.integrity);
     return out;
 }
@@ -616,6 +608,19 @@ std::string rating_profile_hash_bytes(const RatingProfile& profile) {
     blank.integrity.content_sha256.clear();
     blank.integrity.signature_ref.clear();
     return rating_profile_bytes(blank);
+}
+
+json::Value to_json(const LatestAttempt& attempt) { return models_detail::latest_attempt_json(attempt); }
+
+LatestAttempt latest_attempt_from_json(const json::Value& value) {
+    return models_detail::read_latest_attempt(value, "latest_attempt");
+}
+
+std::string manifest_hash_bytes(const Manifest& manifest) {
+    Manifest blank = manifest;
+    blank.integrity.content_sha256.clear();
+    blank.integrity.signature_ref.clear();
+    return manifest_bytes(blank);
 }
 
 std::string_view to_string(SourceMode mode) { return models_detail::kSourceModes.name(mode); }

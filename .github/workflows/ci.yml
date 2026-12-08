@@ -40,6 +40,9 @@ jobs:
           python-version: "3.12"
       - name: Install build tools
         run: python -m pip install meson ninja
+      # The daemon's host-only libraries (THIRD_PARTY.md): libcurl and OpenSSL's libcrypto, from the system.
+      - name: Install host libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev
       - name: Configure
         run: meson setup build
       - name: Build
