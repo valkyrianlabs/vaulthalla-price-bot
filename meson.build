@@ -42,12 +42,14 @@ gumbo_dep = subproject('gumbo-parser', default_options: third_party_options).get
 
 inc = include_directories('include')
 
-# Models, exact decimal, stable JSON (later: refresh and fallback, state store, publish/sign/validate).
+# Models, exact decimal, stable JSON, the profile constructors and the Parser interface (later: refresh and fallback,
+# state store, publish/sign/validate).
 pricebot_core_lib = static_library('pricebot_core',
   files(
     'src/core/decimal.cpp',
     'src/core/json.cpp',
     'src/core/models.cpp',
+    'src/core/profile_builder.cpp',
     'src/core/version.cpp',
   ),
   include_directories: inc,
@@ -63,9 +65,22 @@ pricebot_core_dep = declare_dependency(
 )
 meson.override_dependency('pricebot-core', pricebot_core_dep)
 
-# The provider parsers (P1). For now only the HTML and regex dependencies they will use.
+# The page parsers and their utilities (HTML text and tables through Gumbo, Python-compatible regexes through PCRE2),
+# and the in-process Parser.
 pricebot_parse_lib = static_library('pricebot_parse',
-  files('src/parse/dependencies.cpp'),
+  files(
+    'src/parse/dependencies.cpp',
+    'src/parse/html.cpp',
+    'src/parse/in_process_parser.cpp',
+    'src/parse/providers/backblaze_b2.cpp',
+    'src/parse/providers/cloudflare_r2.cpp',
+    'src/parse/providers/digitalocean_spaces.cpp',
+    'src/parse/providers/storj.cpp',
+    'src/parse/providers/wasabi.cpp',
+    'src/parse/regex.cpp',
+    'src/parse/scrape.cpp',
+    'src/parse/text.cpp',
+  ),
   include_directories: inc,
   dependencies: [pricebot_core_dep, pcre2_dep, gumbo_dep],
   install: false,
