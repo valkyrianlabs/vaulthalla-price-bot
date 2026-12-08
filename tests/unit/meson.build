@@ -8,6 +8,7 @@ pricebot_tests = executable('pricebot-tests',
   files(
     'test_aws_offers.cpp',
     'test_core_io.cpp',
+    'test_daemon.cpp',
     'test_decimal.cpp',
     'test_dependencies.cpp',
     'test_goldens.cpp',
@@ -19,7 +20,9 @@ pricebot_tests = executable('pricebot-tests',
     'test_refresh.cpp',
     'test_signing.cpp',
   ),
-  dependencies: [pricebot_cli_dep, gtest_dep],
+  # libcrypto directly as well: test_signing.cpp builds keys through OpenSSL, and a static library passes on its
+  # dependencies' link flags but not their include directories (Homebrew's OpenSSL is not on the default path).
+  dependencies: [pricebot_cli_dep, gtest_dep, libcrypto_dep],
   cpp_args: [
     '-DPRICEBOT_GOLDENS_DIR="' + meson.project_source_root() / 'tests' / 'goldens' + '"',
     '-DPRICEBOT_FIXTURES_DIR="' + meson.project_source_root() / 'tests' / 'fixtures' / 'providers' + '"',
