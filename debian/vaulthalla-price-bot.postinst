@@ -1,0 +1,37 @@
+#!/bin/sh
+# postinst for vaulthalla-price-bot.
+#
+# Creates the system user and group the packaged unit runs as, only if absent. Nothing else: no key, no configuration,
+# no network, nothing enabled or started (dh_installsystemd --no-enable --no-start; an operator's own enablement is
+# kept across upgrades). Idempotent and never blocks.
+set -e
+
+NAME="vaulthalla-price-bot"
+
+ensure_user() {
+    if getent passwd "$NAME" >/dev/null; then
+        return 0
+    fi
+    # A group of that name left behind (e.g. by a hand setup) is reused instead of failing adduser --group.
+    if getent group "$NAME" >/dev/null; then
+        adduser --quiet --system --ingroup "$NAME" --no-create-home --home /nonexistent --shell /usr/sbin/nologin "$NAME"
+    else
+        adduser --quiet --system --group --no-create-home --home /nonexistent --shell /usr/sbin/nologin "$NAME"
+    fi
+}
+
+case "$1" in
+    configure)
+        ensure_user
+        ;;
+    abort-upgrade | abort-remove | abort-deconfigure)
+        ;;
+    *)
+        echo "postinst called with unknown argument '$1'" >&2
+        exit 1
+        ;;
+esac
+
+#DEBHELPER#
+
+exit 0

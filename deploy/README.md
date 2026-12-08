@@ -1,5 +1,12 @@
 # Deploying the hosted price bot
 
+> **The Debian package `vaulthalla-price-bot` is the supported way to install the price bot** (README, "Install";
+> packaging in `debian/`, released by `.github/workflows/release.yml`). Its unit runs `/usr/bin/vaulthalla-price-bot`
+> with the same user, paths, key and hardening as the unit here. The CI deploy described below (a binary under
+> `/srv/vaulthalla-price-bot/current`, `systemd/vaulthalla-price-bot.service`, `ci-deploy.sh`) is transitional: it
+> keeps the hosted instance running until that instance installs the published package. Until then, a unit in
+> `/etc/systemd/system/` (this one) takes precedence over the packaged `/usr/lib/systemd/system/` unit of the same name.
+
 The C++ daemon `vaulthalla-price-bot run` behind `storage-rates-api.vaulthalla.cloud`. It is only for Valkyrian Labs'
 central instance; self-hosting nodes will run the price bot libraries inside the server instead
 (vaulthalla-server#547). Ubuntu 24.04 with `g++-14`, `meson` (1.3.2 or later), `ninja`, `libcurl4-openssl-dev`,
