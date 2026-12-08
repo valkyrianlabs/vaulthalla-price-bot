@@ -1,0 +1,71 @@
+# Copyright (c) 2026 Valkyrian Labs LLC
+#
+# The hosted price bot behind storage-rates-api.vaulthalla.cloud (deploy/README.md). It opens no listener: it writes
+# releases/, current and health.json under /var/lib/vaulthalla-price-bot/public, which nginx serves
+# (deploy/nginx/vaulthalla-price-bot.conf). CI (.github/workflows/deploy.yml) installs new binaries under
+# /srv/vaulthalla-price-bot/releases/ and restarts this unit through ci-host.
+[Unit]
+Description=Vaulthalla price bot (storage-rates-api.vaulthalla.cloud)
+Documentation=https://github.com/valkyrianlabs/vaulthalla-price-bot/blob/main/deploy/README.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=vaulthalla-price-bot
+Group=vaulthalla-price-bot
+ExecStart=/srv/vaulthalla-price-bot/current/bin/vaulthalla-price-bot run
+Restart=always
+RestartSec=30
+# SIGTERM stops it between providers or mid-wait; a download in progress is abandoned at its next chunk.
+TimeoutStopSec=60
+
+# /var/lib/vaulthalla-price-bot: state/ (0700, written only by the bot) and public/ (read by nginx, hence 0755 here).
+StateDirectory=vaulthalla-price-bot
+StateDirectoryMode=0755
+WorkingDirectory=/var/lib/vaulthalla-price-bot
+UMask=0022
+
+Environment=PRICE_BOT_STATE_DIR=/var/lib/vaulthalla-price-bot/state
+Environment=PRICE_BOT_PUBLIC_DIR=/var/lib/vaulthalla-price-bot/public
+Environment=PRICE_BOT_REFRESH_INTERVAL=24h
+# The private key stays root-owned 0600 at rest; systemd hands the service a private copy under $CREDENTIALS_DIRECTORY.
+LoadCredential=signing.key:/etc/vaulthalla-price-bot/signing.key
+Environment=PRICE_BOT_SIGNING_PRIVATE_KEY_PATH=%d/signing.key
+Environment=PRICE_BOT_SIGNING_PUBLIC_KEY_PATH=/etc/vaulthalla-price-bot/signing.pub
+
+# Hardening. The bot needs outbound HTTPS (and DNS), its state directory, and nothing else.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+# A live refresh peaks near 20 MB (the AWS offers are trimmed while streaming from files in state/scratch, never held in
+# memory); the headroom covers a provider page at its 16 MiB cap.
+MemoryMax=256M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

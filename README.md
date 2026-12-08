@@ -92,36 +92,10 @@ publishing, with `latest_attempt.status: failed`. The database never stores `exp
 
 ## Deployment
 
-The repo includes a bash installer for Debian/Ubuntu hosts. It creates or reuses the
-repo-local `.venv`, installs the package with gunicorn, and can wire systemd,
-nginx, and certbot.
-
-```bash
-make install ARGS="-y --domain prices.example.com --port 8080"
-```
-
-Without `-y`, the installer prompts for which components to install. Component
-flags install only the selected pieces:
-
-```bash
-make install ARGS="--service --port 8080"
-make install ARGS="--nginx --certbot --domain prices.example.com --port 8080"
-```
-
-The generated service runs gunicorn on `127.0.0.1:<port>` as the checkout owner.
-The nginx template proxies the public domain to that local port. If certbot is
-selected, the installer checks for an existing certificate, attempts renewal
-first, then runs certbot's nginx installer with keep-until-expiring behavior.
-
-Remove deployed components with:
-
-```bash
-make uninstall ARGS="-y --domain prices.example.com"
-```
-
-`make uninstall` without `-y` prompts before removing the service, nginx site,
-and certificate. The uninstaller does not remove `.env`, `.venv`, `.secrets`,
-`data/`, or `public/`.
+The hosted instance behind `storage-rates-api.vaulthalla.cloud` runs the C++ daemon (`vaulthalla-price-bot run`) under
+systemd behind a static nginx vhost, and deploys from CI on every push to `main` that changes it, with a health check
+and automatic rollback. Host setup, what CI does, rollback and key rotation: [`deploy/README.md`](deploy/README.md).
+The Python service is no longer deployed; the package stays as the behaviour reference until the port replaces it.
 
 ## Vaulthalla consumption model
 
@@ -326,8 +300,10 @@ Building the daemon needs libcurl and OpenSSL development files (`libcurl4-opens
 
 ```bash
 vaulthalla-price-bot keygen                        # new Ed25519 key pair; never overwrites; private key 0600
+vaulthalla-price-bot run                           # the hosted daemon: refresh, publish, wait; SIGTERM stops it
 vaulthalla-price-bot refresh --live                # fetch, parse and store every provider; exit 1 if any failed
 vaulthalla-price-bot publish --out public/v1       # signed artifacts from the stored state, then validated
+vaulthalla-price-bot publish --release             # the same, as a new release under PRICE_BOT_PUBLIC_DIR (as run does)
 vaulthalla-price-bot validate public/v1            # against PRICE_BOT_SIGNING_PUBLIC_KEY_PATH or --public-key
 vaulthalla-price-bot check-sources --fixture-dir tests/fixtures/providers   # or --live; stores nothing
 vaulthalla-price-bot --version
@@ -335,7 +311,20 @@ vaulthalla-price-bot --version
 
 `refresh` and `check-sources` take `--provider KEY`. Configuration is the environment (no `.env` file is read):
 `PRICE_BOT_STATE_DIR` (default `data/state`), `PRICE_BOT_PUBLIC_DIR` (`public/v1`), `PRICE_BOT_SIGNING_PRIVATE_KEY_PATH`
-(`.secrets/ed25519.key`), `PRICE_BOT_SIGNING_PUBLIC_KEY_PATH` (`.secrets/ed25519.pub`), `PRICE_BOT_LIVE`. Refresh,
+(`.secrets/ed25519.key`), `PRICE_BOT_SIGNING_PUBLIC_KEY_PATH` (`.secrets/ed25519.pub`), `PRICE_BOT_LIVE`,
+`PRICE_BOT_REFRESH_INTERVAL` (`run`: seconds or `90m`/`24h`/`2d`, default `24h`, 15 minutes to 48 hours, each wait
+jittered by up to 10%) and `TMPDIR` (AWS downloads; default `<state>/scratch`). `run`, `refresh` and `publish` hold an
+exclusive lock on `<state>/vaulthalla-price-bot.lock`; a second one fails at once.
+
+`run` opens no listener. It refreshes every provider, publishes, writes `health.json` and waits, until SIGTERM or
+SIGINT. On start it refreshes at once when no refresh is recorded or the latest is a full interval old; otherwise it
+publishes from the stored state at once and waits out the remainder. It republishes after every refresh, even when every
+source failed, so `expires_at` keeps moving while it runs. Each publish is written whole into
+`<public>/releases/<UTC timestamp>/`, validated, and served by atomically repointing the `<public>/current` symlink (the
+newest three are kept), so a reader never sees a manifest that disagrees with its signature. `<public>/health.json`
+(format in `include/pricebot/daemon.hpp`) reports the version and commit, `started_at`, `last_refresh_at`,
+`last_publish_at`, `expires_at`, `next_refresh_at`, an overall `status` (`ok`, `degraded` while some source fails,
+`failing` when nothing could be published) and each provider's status, `retrieved_at` and `failing_since`. Refresh,
 fallback, freshness and expiry follow the sections above, with no database: each provider's latest successful profiles,
 fetch time, payload and latest attempt live in `state/<provider>.json` (format in `include/pricebot/state.hpp`),
 replaced atomically. Only the compiled-in source URLs are ever fetched. The AWS offers are trimmed by a streaming pass
