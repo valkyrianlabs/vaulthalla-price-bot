@@ -29,14 +29,16 @@ normalizer uses, so the C++ decimal is checked against Python rather than agains
 ``json-escapes.json`` is the publisher's serializer (``stable_json_bytes``) applied to every character
 class it treats differently, sorted keys and integer limits.
 
-``parsers/`` (P1) holds what each page parser makes of its real-page fixture, for the C++ parsers to
+``parsers/`` (P1) holds what each parser makes of its real-source fixture, for the C++ parsers to
 match byte for byte: ``inputs.json`` (the clock reading, catalog version and per-fixture snapshot
-hash every parse gets), ``<provider>.profiles.json`` (``build_profiles`` through ``stable_json_bytes``),
-``<provider>.text.json`` (what the parse utilities read from the page: ``flat_text``, and for HTML the
-unflattened ``text_from_html`` and ``html_tables``), and ``cases.json`` (fixture variants and broken
-pages, each with the profiles or the ``"<Type>: <message>"`` the reference produces for it), and
-``utility-vectors.json`` (the parse utilities and the Python str and ``re`` behaviour they rely on,
-over small edge-case inputs).
+hash every parse gets), ``<provider>.profiles.json`` (``build_profiles`` through ``stable_json_bytes``;
+AWS S3 from its offer-extract snapshot fixture; the manual providers' ``manual_profiles``),
+``<provider>.text.json`` (page providers only: what the parse utilities read from the page:
+``flat_text``, and for HTML the unflattened ``text_from_html`` and ``html_tables``), and ``cases.json``
+(fixture variants and broken sources, each with the profiles or the ``"<Type>: <message>"`` the
+reference produces for it; AWS cases may compose a snapshot from the raw offer fixtures under
+``tests/fixtures/aws_offers/``), and ``utility-vectors.json`` (the parse utilities and the Python str
+and ``re`` behaviour they rely on, over small edge-case inputs).
 
 The publish signs with a throwaway key made in a temporary directory. No key and no signature is
 written under tests/goldens/.
@@ -48,6 +50,7 @@ import argparse
 import copy
 import dataclasses
 import hashlib
+import json
 import re
 import shutil
 import sys
@@ -65,6 +68,7 @@ import orjson  # noqa: E402
 import pytest  # noqa: E402
 
 import price_bot.normalizer.rating_profile as rating_profile  # noqa: E402
+import price_bot.providers.aws_offer as aws_offer  # noqa: E402
 import price_bot.providers.aws_s3 as aws_s3  # noqa: E402
 import price_bot.publish.artifacts as artifacts  # noqa: E402
 from price_bot.config import Settings  # noqa: E402
@@ -104,7 +108,10 @@ SQLITE_ARTIFACTS = ["profiles/backblaze-b2/global/standard.json"]
 PARSE_CLOCK = "2026-12-07T12:00:00Z"
 PARSE_CATALOG_VERSION = "20261207T120000Z"
 PAGE_PROVIDERS = ["backblaze-b2", "cloudflare-r2", "wasabi", "digitalocean-spaces", "storj"]
+AWS_PROVIDER = "aws-s3"
+MANUAL_PROVIDERS = ["minio", "ceph", "other"]
 FIXTURE_DIR = REPO / "tests" / "fixtures" / "providers"
+OFFER_DIR = REPO / "tests" / "fixtures" / "aws_offers"
 BROKEN_PAGE = "<html><body><h1>Pricing</h1><p>Down for maintenance.</p></body></html>"
 
 # Variants of the fixtures and broken pages: (name, provider, fixture or None, replacements, payload).
@@ -152,6 +159,68 @@ PARSE_CASES = [
     ("storj-storage-wrong-unit", "storj", "storj.html", [("$7/TB/month", "$7/GB/month", -1)], None),
     ("storj-egress-row-missing", "storj", "storj.html", [("<strong>Egress cost</strong>", "<strong>Egress</strong>", -1)], None),
     ("storj-minimum-fee-missing", "storj", "storj.html", [("$5 minimum monthly fee", "minimum monthly fee", -1)], None),
+]
+
+
+def _snapshot(regions: dict) -> str:
+    """A small inline AWS snapshot (compact JSON, sorted keys)."""
+    return orjson.dumps({"format": aws_offer.EXTRACT_FORMAT, "regions": regions}, option=orjson.OPT_SORT_KEYS).decode()
+
+
+_US = "us-east-1"
+_RAW_US = {"AmazonS3": "AmazonS3-us-east-1.json", "AWSDataTransfer": "AWSDataTransfer-us-east-1.json"}
+_RAW_EU = {"AmazonS3": "AmazonS3-eu-central-1.json", "AWSDataTransfer": "AWSDataTransfer-eu-central-1.json"}
+_EMPTY_DT = {"offerCode": "AWSDataTransfer"}
+_STORAGE_PRODUCT = {"productFamily": "Storage", "attributes": {"regionCode": _US, "usagetype": "TimedStorage-ByteHrs"}}
+
+# AWS S3 snapshot variants: (name, fixture or None, bundle or None, replacements, payload). A bundle maps each region to
+# the raw offer fixtures (tests/fixtures/aws_offers/) composed into a snapshot with stable_json_bytes; replacements
+# then apply to that snapshot's bytes. The reference's own tests (tests/test_aws_offer.py) come first.
+AWS_CASES = [
+    ("aws-raw-offers-ignore-decoys", None, {"eu-central-1": _RAW_EU, _US: _RAW_US}, [], None),
+    ("aws-offer-for-wrong-region", None, {"us-west-2": _RAW_US}, [], None),
+    ("aws-ambiguous-sku", None, {_US: _RAW_US},
+     [('"usagetype":"Requests-Annotation-Tier1"', '"usagetype":"Requests-Tier1"', 1)], None),
+    ("aws-unit-drift", "aws_s3.json", None, [('"unit": "Requests"', '"unit": "Requests-1K"', -1)], None),
+    ("aws-legacy-snapshot", None, None, [], '{"serviceCode": "AmazonS3", "region": "us-east-1"}'),
+    ("aws-curated-snapshot", None, None, [], '{"format": "vaulthalla.aws-s3-curated.v1"}'),
+    # Missing and drifted SKUs, prices and tiers in the real snapshot.
+    ("aws-missing-sku", "aws_s3.json", None,
+     [('"usagetype": "Requests-Tier1"', '"usagetype": "Requests-Tier9"', -1)], None),
+    ("aws-wrong-offer-code", "aws_s3.json", None,
+     [('"offerCode": "AWSDataTransfer"', '"offerCode": "AmazonS3"', 1)], None),
+    ("aws-missing-usd", "aws_s3.json", None, [('"USD": ', '"EUR": ', 1)], None),
+    ("aws-non-contiguous-tiers", "aws_s3.json", None,
+     [('"beginRange": "10240"', '"beginRange": "10241"', 1)], None),
+    ("aws-final-tier-closed", "aws_s3.json", None,
+     [('"endRange": "Inf"', '"endRange": "999999999"', -1)], None),
+    ("aws-price-not-a-number", "aws_s3.json", None,
+     [('"USD": "0.0230000000"', '"USD": "0.023 USD"', -1)], None),
+    # Malformed snapshots.
+    ("aws-not-json", None, None, [], '{"format": "vaulthalla.aws-s3-offer-extract.v1", "regions": {'),
+    ("aws-not-an-object", None, None, [], "[]"),
+    ("aws-regions-missing", None, None, [], '{"format": "vaulthalla.aws-s3-offer-extract.v1"}'),
+    ("aws-no-regions", None, None, [], _snapshot({})),
+    ("aws-region-missing-offer", None, None, [], _snapshot({_US: {"AmazonS3": {"offerCode": "AmazonS3"}}})),
+    ("aws-offers-empty", None, None, [],
+     _snapshot({_US: {"AmazonS3": {"offerCode": "AmazonS3"}, "AWSDataTransfer": _EMPTY_DT}})),
+    ("aws-products-not-an-object", None, None, [],
+     _snapshot({_US: {"AmazonS3": {"offerCode": "AmazonS3", "products": []}, "AWSDataTransfer": _EMPTY_DT}})),
+    ("aws-usagetype-not-a-string", None, None, [],
+     _snapshot({_US: {"AmazonS3": {"offerCode": "AmazonS3", "products": {"SKU": {
+         "productFamily": "Storage", "attributes": {"regionCode": _US, "usagetype": 5}}}},
+         "AWSDataTransfer": _EMPTY_DT}})),
+    ("aws-term-missing", None, None, [],
+     _snapshot({_US: {"AmazonS3": {"offerCode": "AmazonS3", "products": {"SKU": _STORAGE_PRODUCT}},
+                      "AWSDataTransfer": _EMPTY_DT}})),
+    ("aws-begin-range-missing", None, None, [],
+     _snapshot({_US: {"AmazonS3": {"offerCode": "AmazonS3", "products": {"SKU": _STORAGE_PRODUCT},
+                                   "terms": {"OnDemand": {"SKU": {"T": {"priceDimensions": {"D": {"unit": "GB-Mo"}}}}}}},
+                      "AWSDataTransfer": _EMPTY_DT}})),
+    ("aws-dimensions-not-an-object", None, None, [],
+     _snapshot({_US: {"AmazonS3": {"offerCode": "AmazonS3", "products": {"SKU": _STORAGE_PRODUCT},
+                                   "terms": {"OnDemand": {"SKU": {"T": {"priceDimensions": "D"}}}}},
+                      "AWSDataTransfer": _EMPTY_DT}})),
 ]
 
 
@@ -457,6 +526,26 @@ def parse_page(provider_key: str, payload: bytes):
         monkeypatch.undo()
 
 
+def manual_profiles(provider_key: str):
+    """``manual_profiles`` with the fixed clock and catalog version."""
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(rating_profile, "utc_now_iso", lambda: PARSE_CLOCK)
+    try:
+        profiles = fetcher_for(provider_key).manual_profiles(PARSE_CATALOG_VERSION)
+        return [rating_profile.profile_json_dict(p) for p in profiles]
+    finally:
+        monkeypatch.undo()
+
+
+def aws_bundle(bundle: dict) -> bytes:
+    """An AWS snapshot composed from raw offer fixtures: {region: {offer code: fixture file}}."""
+    regions = {
+        region: {code: json.loads((OFFER_DIR / name).read_bytes()) for code, name in offers.items()}
+        for region, offers in bundle.items()
+    }
+    return rating_profile.stable_json_bytes({"format": aws_offer.EXTRACT_FORMAT, "regions": regions})
+
+
 def fixture_name(provider_key: str) -> str:
     return fetcher_for(provider_key).sources()[0].fixture_name
 
@@ -489,12 +578,26 @@ def parser_goldens() -> dict[str, bytes]:
                 else None,
             }
         )
+    name = fixture_name(AWS_PROVIDER)
+    payload = (FIXTURE_DIR / name).read_bytes()
+    fixtures[AWS_PROVIDER] = {"fixture": name, "sha256": hashlib.sha256(payload).hexdigest()}
+    profiles, error = parse_page(AWS_PROVIDER, payload)
+    if error:
+        raise SystemExit(f"{AWS_PROVIDER}: the reference fails on its own fixture: {error}")
+    files[f"parsers/{AWS_PROVIDER}.profiles.json"] = rating_profile.stable_json_bytes(profiles)
+    for key in MANUAL_PROVIDERS:
+        files[f"parsers/{key}.profiles.json"] = rating_profile.stable_json_bytes(manual_profiles(key))
     files["parsers/inputs.json"] = rating_profile.stable_json_bytes(
         {"generated_at": PARSE_CLOCK, "catalog_version": PARSE_CATALOG_VERSION, "fixtures": fixtures}
     )
     cases = []
-    for name, key, fixture, replacements, inline in PARSE_CASES:
-        payload = (FIXTURE_DIR / fixture).read_bytes() if fixture else inline.encode()
+    all_cases = [(name, key, fixture, None, replacements, inline) for name, key, fixture, replacements, inline in PARSE_CASES]
+    all_cases += [(name, AWS_PROVIDER, *rest) for name, *rest in AWS_CASES]
+    for name, key, fixture, bundle, replacements, inline in all_cases:
+        if bundle:
+            payload = aws_bundle(bundle)
+        else:
+            payload = (FIXTURE_DIR / fixture).read_bytes() if fixture else inline.encode()
         for old, new, count in replacements:
             new_bytes = new if isinstance(new, bytes) else new.encode()
             changed = payload.replace(old.encode(), new_bytes, count)
@@ -510,6 +613,8 @@ def parser_goldens() -> dict[str, bytes]:
             "replacements": [{"old": old, "new": as_text(new), "count": count} for old, new, count in replacements],
             "sha256": hashlib.sha256(payload).hexdigest(),
         }
+        if bundle:
+            case["bundle"] = bundle
         case.update({"error": error} if error else {"profiles": profiles})
         cases.append(case)
     files["parsers/cases.json"] = rating_profile.stable_json_bytes(cases)
@@ -663,6 +768,7 @@ def golden_files(root: Path) -> dict[str, bytes]:
     files += ["decimal-vectors.json", "json-escapes.json", "parsers/inputs.json", "parsers/cases.json"]
     files += ["parsers/utility-vectors.json"]
     files += [f"parsers/{key}.{kind}.json" for key in PAGE_PROVIDERS for kind in ("profiles", "text")]
+    files += [f"parsers/{key}.profiles.json" for key in (AWS_PROVIDER, *MANUAL_PROVIDERS)]
     return {rel: (root / rel).read_bytes() if (root / rel).exists() else b"" for rel in files}
 
 
