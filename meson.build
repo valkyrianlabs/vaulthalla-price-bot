@@ -138,9 +138,9 @@ if not meson.is_subproject()
     dependencies: [pricebot_core_dep],
   )
 
-  # The command line, as a library so the tests drive it in process.
+  # The command line and the daemon loop (`run`), as a library so the tests drive them in process.
   pricebot_cli_lib = static_library('pricebot_cli',
-    files('src/cli/cli.cpp'),
+    files('src/cli/cli.cpp', 'src/cli/daemon.cpp'),
     include_directories: inc,
     dependencies: [pricebot_parse_dep, pricebot_host_dep],
     install: false,
