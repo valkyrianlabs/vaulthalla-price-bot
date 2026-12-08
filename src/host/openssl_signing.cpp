@@ -101,6 +101,7 @@ OpenSslSigner OpenSslSigner::from_fd(int fd) {
     const std::string where = "file descriptor " + std::to_string(fd);
     if (fd < 0) throw KeyError(where + ": not a file descriptor");
     std::string pem;
+    pem.reserve(kMaxKeyBytes);  // no reallocation, so no copy of the key is left behind unwiped
     int error = 0;
     char buffer[4096];
     for (;;) {
