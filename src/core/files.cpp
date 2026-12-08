@@ -40,12 +40,6 @@ std::filesystem::path parent_of(const std::filesystem::path& path) {
     return parent.empty() ? std::filesystem::path(".") : parent;
 }
 
-void fsync_directory(const std::filesystem::path& directory) {
-    Fd fd(::open(directory.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY));
-    if (fd.get() < 0) fail("cannot open directory", directory);
-    if (::fsync(fd.get()) != 0) fail("cannot fsync directory", directory);
-}
-
 // Writes `bytes` to a new temporary file beside `path`, fsynced and closed. Returns its path.
 std::filesystem::path write_temporary(const std::filesystem::path& path, std::string_view bytes, mode_t mode) {
     static thread_local std::mt19937_64 random{std::random_device{}()};
@@ -87,6 +81,12 @@ std::filesystem::path write_temporary(const std::filesystem::path& path, std::st
 }
 
 }  // namespace
+
+void fsync_directory(const std::filesystem::path& directory) {
+    Fd fd(::open(directory.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY));
+    if (fd.get() < 0) fail("cannot open directory", directory);
+    if (::fsync(fd.get()) != 0) fail("cannot fsync directory", directory);
+}
 
 void write_atomic(const std::filesystem::path& path, std::string_view bytes, mode_t mode) {
     const auto temporary = write_temporary(path, bytes, mode);

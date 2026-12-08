@@ -1,2 +1,4 @@
 # Copyright (c) 2026 Valkyrian Labs LLC
 option('tests', type: 'feature', value: 'auto', description: 'Build the GoogleTest suite (never built as a subproject)')
+option('commit', type: 'string', value: '',
+  description: 'The git commit being built, reported by --version and health.json (hex; the deploy workflow sets it)')

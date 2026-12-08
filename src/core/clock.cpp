@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Valkyrian Labs LLC
 #include "pricebot/clock.hpp"
 
+#include "pricebot/stop.hpp"
+
 #include <cstdio>
 #include <thread>
 
@@ -66,6 +68,14 @@ bool digits(std::string_view text, std::size_t at, std::size_t count, long long&
 Seconds SystemClock::now() const { return std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()); }
 
 void SystemClock::sleep_for(std::chrono::seconds duration) const { std::this_thread::sleep_for(duration); }
+
+bool SystemClock::wait_for(std::chrono::seconds duration, const StopSignal& stop) const { return stop.wait_for(duration); }
+
+bool Clock::wait_for(std::chrono::seconds duration, const StopSignal& stop) const {
+    if (stop.stop_requested()) return true;
+    sleep_for(duration);
+    return stop.stop_requested();
+}
 
 std::string iso_utc(Seconds time) {
     const Fields f = fields(time);

@@ -43,8 +43,14 @@ gumbo_dep = subproject('gumbo-parser', default_options: third_party_options).get
 
 inc = include_directories('include')
 
-# Models, exact decimal, stable JSON, the profile constructors; the Parser, Transport, Signer/Verifier, Clock and
-# StateStore interfaces; the compiled-in sources, the AWS offer trimming, refresh with fallback, the file state store,
+# The commit, for --version and the daemon's health.json. Hex only: it lands in a string literal.
+build_commit = get_option('commit').strip().to_lower()
+if build_commit != '' and (build_commit.underscorify() != build_commit or build_commit.contains('_'))
+  error('-Dcommit must be a hexadecimal git commit, not ' + build_commit)
+endif
+
+# Models, exact decimal, stable JSON, the profile constructors; the Parser, Transport, Signer/Verifier, Clock, StopSignal
+# and StateStore interfaces; the compiled-in sources, the AWS offer trimming, refresh with fallback, the file state store,
 # publish and validate; SHA-256 and base64. No dependency beyond nlohmann/json and the C++ and POSIX libraries.
 pricebot_core_lib = static_library('pricebot_core',
   files(
@@ -60,10 +66,11 @@ pricebot_core_lib = static_library('pricebot_core',
     'src/core/refresh.cpp',
     'src/core/sources.cpp',
     'src/core/state.cpp',
+    'src/core/stop.cpp',
     'src/core/version.cpp',
   ),
   include_directories: inc,
-  cpp_args: ['-DPRICEBOT_VERSION="' + meson.project_version() + '"'],
+  cpp_args: ['-DPRICEBOT_VERSION="' + meson.project_version() + '"', '-DPRICEBOT_COMMIT="' + build_commit + '"'],
   dependencies: [json_dep],
   install: false,
 )

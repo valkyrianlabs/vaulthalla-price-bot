@@ -5,4 +5,6 @@ namespace vh::pricebot {
 
 std::string_view version() { return PRICEBOT_VERSION; }
 
+std::string_view commit() { return PRICEBOT_COMMIT; }
+
 }  // namespace vh::pricebot

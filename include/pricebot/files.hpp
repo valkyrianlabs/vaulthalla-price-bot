@@ -18,6 +18,9 @@ void write_atomic(const std::filesystem::path& path, std::string_view bytes, mod
 // fails if `path` exists. Throws std::system_error (EEXIST when the file exists).
 void create_exclusive(const std::filesystem::path& path, std::string_view bytes, mode_t mode);
 
+// fsync(2) on a directory, so entries created or renamed in it survive a crash. Throws std::system_error.
+void fsync_directory(const std::filesystem::path& directory);
+
 // The whole file. Throws std::system_error.
 [[nodiscard]] std::string read(const std::filesystem::path& path);
 
