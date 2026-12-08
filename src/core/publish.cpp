@@ -3,9 +3,12 @@
 
 #include "pricebot/digest.hpp"
 #include "pricebot/files.hpp"
+#include "pricebot/json.hpp"
 #include "pricebot/sources.hpp"
 
 #include <algorithm>
+#include <cerrno>
+#include <functional>
 #include <set>
 #include <system_error>
 
@@ -109,9 +112,62 @@ std::string profile_relpath(const RatingProfile& profile) {
            safe_part(profile.scope.storage_class) + ".json";
 }
 
-std::vector<RatingProfile> publishable_profiles(const StateStore& state, std::vector<std::string>* problems) {
+std::string bundle_bytes(const BundleFiles& files) {
+    json::Value contents = json::Value::object();
+    for (const auto& [rel, bytes] : files) contents[rel] = bytes;
+    const json::Value document = {
+        {"kind", kBundleKind},
+        {"schema_version", kBundleSchemaVersion},
+        {"files", std::move(contents)},
+    };
+    std::string out;
+    try {
+        out = json::artifact_bytes(document);
+    } catch (const json::JsonError& error) {
+        throw PublishError(std::string("cannot write ") + std::string(kBundleFile) + ": " + error.what());
+    }
+    if (out.size() > kMaxBundleBytes)
+        throw PublishError(std::string(kBundleFile) + " would be " + std::to_string(out.size()) + " bytes, over the " +
+                           std::to_string(kMaxBundleBytes) + "-byte limit");
+    return out;
+}
+
+BundleFiles parse_bundle(std::string_view bytes) {
+    const std::string name(kBundleFile);
+    if (bytes.size() > kMaxBundleBytes)
+        throw ValidationError(name + ": larger than " + std::to_string(kMaxBundleBytes) + " bytes");
+    json::Value document;
+    try {
+        document = json::parse(bytes);
+    } catch (const json::JsonError& error) {
+        throw ValidationError(name + ": " + error.what());
+    }
+    if (!document.is_object() || document.size() != 3 || !document.contains("kind") || !document.contains("schema_version") ||
+        !document.contains("files"))
+        throw ValidationError(name + ": expected an object with exactly kind, schema_version and files");
+    if (const json::Value& kind = document.at("kind"); !kind.is_string() || kind.get<std::string>() != kBundleKind)
+        throw ValidationError(name + ": kind is not \"" + std::string(kBundleKind) + "\"");
+    if (const json::Value& version = document.at("schema_version");
+        !version.is_string() || version.get<std::string>() != kBundleSchemaVersion)
+        throw ValidationError(name + ": schema_version is not \"" + std::string(kBundleSchemaVersion) + "\"");
+    const json::Value& contents = document.at("files");
+    if (!contents.is_object()) throw ValidationError(name + ": files is not an object");
+    BundleFiles out;
+    for (auto it = contents.begin(); it != contents.end(); ++it) {
+        const std::string& rel = it.key();
+        if (!safe_relative(rel) || rel == kBundleFile || rel == kPublicKeyFile)
+            throw ValidationError(name + ": unexpected path \"" + rel + "\"");
+        if (!it.value().is_string()) throw ValidationError(name + ": " + rel + " is not a string");
+        out.emplace(rel, it.value().get<std::string>());
+    }
+    return out;
+}
+
+std::vector<RatingProfile> publishable_profiles(const StateStore& state, std::vector<std::string>* problems,
+                                                const sources::Coverage& coverage) {
     std::vector<RatingProfile> out;
     for (const sources::Source& source : sources::all()) {
+        if (!coverage.covers(source.provider)) continue;
         StateLoad load = state.load(source.provider);
         if (!load.problem.empty() && problems != nullptr) problems->push_back(load.problem);
         if (!load.state) continue;
@@ -144,8 +200,9 @@ PublishResult publish_profiles(std::vector<RatingProfile> profiles, const Signer
     const std::string generated_at = iso_utc(now);
     const std::string expires_at = iso_utc(now + kArtifactTtl);
 
+    // Everything is signed and serialized first, so a refusal (the bundle's size) leaves the directory untouched.
     PublishResult result;
-    std::filesystem::create_directories(out / "profiles");
+    BundleFiles artifacts;
     std::set<std::string> written;
     for (RatingProfile& profile : profiles) {
         const std::string rel = profile_relpath(profile);
@@ -154,11 +211,7 @@ PublishResult publish_profiles(std::vector<RatingProfile> profiles, const Signer
         profile.expires_at = expires_at;
         profile.integrity.signature_ref = rel + ".sig";
         profile.integrity.content_sha256 = sha256_hex(rating_profile_hash_bytes(profile));
-        const std::string payload = rating_profile_bytes(profile);
-        const auto target = out / rel;
-        std::filesystem::create_directories(target.parent_path());
-        files::write_atomic(target, payload);
-        files::write_atomic(out / (rel + ".sig"), signature_file_bytes(signer.sign(payload)));
+        std::string payload = rating_profile_bytes(profile);
         result.manifest.profiles.push_back(ManifestProfileRef{
             .profile_id = profile.profile_id,
             .provider = profile.provider.id,
@@ -172,6 +225,8 @@ PublishResult publish_profiles(std::vector<RatingProfile> profiles, const Signer
             .effective_at = profile.effective_at,
             .expires_at = profile.expires_at,
         });
+        artifacts[rel + ".sig"] = signature_file_bytes(signer.sign(payload));
+        artifacts[rel] = std::move(payload);
     }
 
     Manifest& manifest = result.manifest;
@@ -181,30 +236,40 @@ PublishResult publish_profiles(std::vector<RatingProfile> profiles, const Signer
     manifest.integrity.content_sha256 = sha256_hex(manifest_bytes(manifest));
     manifest.integrity.signature_ref = "manifest.json.sig";
     const std::string manifest_payload = manifest_bytes(manifest);
+    artifacts["manifest.json"] = manifest_payload;
+    artifacts["manifest.json.sig"] = signature_file_bytes(signer.sign(manifest_payload));
+    const std::string bundle = bundle_bytes(artifacts);
 
-    files::write_atomic(out / "public-key.pem", signer.public_key_pem());
-    files::write_atomic(out / "manifest.json", manifest_payload);
-    files::write_atomic(out / "manifest.json.sig", signature_file_bytes(signer.sign(manifest_payload)));
+    std::filesystem::create_directories(out / "profiles");
+    for (const auto& [rel, bytes] : artifacts) {
+        if (!rel.starts_with("profiles/")) continue;
+        const auto target = out / rel;
+        std::filesystem::create_directories(target.parent_path());
+        files::write_atomic(target, bytes);
+    }
+    files::write_atomic(out / kPublicKeyFile, signer.public_key_pem());
+    files::write_atomic(out / "manifest.json", artifacts.at("manifest.json"));
+    files::write_atomic(out / "manifest.json.sig", artifacts.at("manifest.json.sig"));
+    files::write_atomic(out / kBundleFile, bundle);
     remove_stale_profiles(out, written, result.removed);
     return result;
 }
 
-PublishResult publish(const StateStore& state, const Signer& signer, const Clock& clock, const std::filesystem::path& out) {
+PublishResult publish(const StateStore& state, const Signer& signer, const Clock& clock, const std::filesystem::path& out,
+                      const sources::Coverage& coverage) {
     std::vector<std::string> problems;
-    std::vector<RatingProfile> profiles = publishable_profiles(state, &problems);
+    std::vector<RatingProfile> profiles = publishable_profiles(state, &problems, coverage);
     PublishResult result = publish_profiles(std::move(profiles), signer, clock, out);
     result.state_problems = std::move(problems);
     return result;
 }
 
-ValidationResult validate(const std::filesystem::path& directory, const Verifier& verifier) {
-    const auto read = [&](const std::string& rel) {
-        try {
-            return files::read(directory / rel);
-        } catch (const std::system_error& error) {
-            throw ValidationError(rel + ": " + error.what());
-        }
-    };
+namespace {
+
+using Reader = std::function<std::string(const std::string& rel)>;
+
+// validate_manifest over files read through `read`, which throws ValidationError for a file it cannot supply.
+ValidationResult validate_files(const Reader& read, const Verifier& verifier) {
     const auto check_signature = [&](const std::string& rel, const std::string& payload, const std::string& sig_rel) {
         const auto signature = read_signature_file(read(sig_rel));
         if (!signature) throw ValidationError(sig_rel + ": not a detached Ed25519 signature (base64 of 64 bytes)");
@@ -250,6 +315,95 @@ ValidationResult validate(const std::filesystem::path& directory, const Verifier
             throw ValidationError(ref.href + ": integrity.content_sha256 does not match its content");
     }
     return result;
+}
+
+// No file in `files` that the manifest does not list.
+void check_only_listed(const BundleFiles& files, const Manifest& manifest) {
+    std::set<std::string> listed{"manifest.json", "manifest.json.sig"};
+    for (const ManifestProfileRef& ref : manifest.profiles) {
+        listed.insert(ref.href);
+        listed.insert(ref.signature);
+    }
+    for (const auto& [rel, bytes] : files)
+        if (!listed.contains(rel))
+            throw ValidationError(std::string(kBundleFile) + ": " + rel + " is not listed in the manifest");
+}
+
+// The artifact files a bundle must hold: manifest.json, manifest.json.sig and every file under profiles/. Anything
+// under profiles/ that is neither a directory nor a regular file is refused.
+BundleFiles artifact_files_on_disk(const std::filesystem::path& directory) {
+    BundleFiles out;
+    for (const char* rel : {"manifest.json", "manifest.json.sig"}) out[rel] = files::read(directory / rel);
+    const auto root = directory / "profiles";
+    std::error_code ec;
+    if (!std::filesystem::is_directory(std::filesystem::symlink_status(root, ec))) return out;
+    for (auto it = std::filesystem::recursive_directory_iterator(root); it != std::filesystem::recursive_directory_iterator(); ++it) {
+        const std::string rel = std::filesystem::relative(it->path(), directory).generic_string();
+        const auto status = it->symlink_status();
+        if (std::filesystem::is_directory(status)) continue;
+        if (!std::filesystem::is_regular_file(status))
+            throw ValidationError(rel + ": not a regular file (a published directory holds no links or devices)");
+        out[rel] = files::read(it->path());
+    }
+    return out;
+}
+
+}  // namespace
+
+ValidationResult validate(const std::filesystem::path& directory, const Verifier& verifier) {
+    const Reader read = [&](const std::string& rel) {
+        try {
+            return files::read(directory / rel);
+        } catch (const std::system_error& error) {
+            throw ValidationError(rel + ": " + error.what());
+        }
+    };
+    ValidationResult result = validate_files(read, verifier);
+
+    const auto bundle_path = directory / kBundleFile;
+    std::error_code ec;
+    if (!std::filesystem::exists(std::filesystem::symlink_status(bundle_path, ec))) return result;
+    const BundleFiles bundled = parse_bundle(read_bundle_file(bundle_path));
+    BundleFiles on_disk;
+    try {
+        on_disk = artifact_files_on_disk(directory);
+    } catch (const std::system_error& error) {
+        throw ValidationError(error.what());
+    }
+    const std::string name(kBundleFile);
+    for (const auto& [rel, bytes] : on_disk) {
+        const auto it = bundled.find(rel);
+        if (it == bundled.end()) throw ValidationError(name + ": does not hold " + rel);
+        if (it->second != bytes) throw ValidationError(name + ": " + rel + " differs from the file on disk");
+    }
+    for (const auto& [rel, bytes] : bundled)
+        if (!on_disk.contains(rel)) throw ValidationError(name + ": holds " + rel + ", which is not on disk");
+    check_only_listed(bundled, result.manifest);
+    result.bundle = true;
+    return result;
+}
+
+ValidationResult validate_bundle(std::string_view bytes, const Verifier& verifier) {
+    const BundleFiles bundled = parse_bundle(bytes);
+    const Reader read = [&](const std::string& rel) {
+        const auto it = bundled.find(rel);
+        if (it == bundled.end()) throw ValidationError(std::string(kBundleFile) + ": does not hold " + rel);
+        return it->second;
+    };
+    ValidationResult result = validate_files(read, verifier);
+    check_only_listed(bundled, result.manifest);
+    result.bundle = true;
+    return result;
+}
+
+std::string read_bundle_file(const std::filesystem::path& path) {
+    try {
+        return files::read(path, kMaxBundleBytes);
+    } catch (const std::system_error& error) {
+        if (error.code().value() == EFBIG)
+            throw ValidationError(path.string() + ": larger than " + std::to_string(kMaxBundleBytes) + " bytes");
+        throw ValidationError(error.what());
+    }
 }
 
 }  // namespace vh::pricebot

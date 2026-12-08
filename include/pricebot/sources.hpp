@@ -8,6 +8,8 @@
 #include <cstddef>
 #include <expected>
 #include <functional>
+#include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -36,6 +38,20 @@ struct Source {
 
 // nullptr for an unknown provider key.
 [[nodiscard]] const Source* find(std::string_view provider);
+
+// Provider coverage (PRICE_BOT_PROVIDERS, docs/runtime-contract.md): the live providers a run fetches and publishes.
+// Manual providers fetch nothing and are always covered. A live provider outside the coverage is neither fetched nor
+// published; its stored state is kept as it is.
+struct Coverage {
+    std::optional<std::set<std::string, std::less<>>> live{};  // nullopt: every provider
+
+    [[nodiscard]] bool covers(std::string_view provider) const;
+};
+
+// The variable's value: nullopt (unset) covers every provider; "" covers the manual providers only; otherwise
+// comma-separated provider keys, each optionally surrounded by spaces. Throws std::invalid_argument for an unknown key or
+// an empty item.
+[[nodiscard]] Coverage parse_coverage(const std::optional<std::string>& value);
 
 // The AWS regions and offer files (aws_offer.py: DEFAULT_REGIONS, OFFER_CODES).
 inline constexpr std::array<std::string_view, 5> kAwsRegions{"us-east-1", "us-east-2", "us-west-2", "eu-west-1",

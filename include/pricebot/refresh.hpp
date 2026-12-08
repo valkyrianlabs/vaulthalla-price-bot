@@ -3,6 +3,7 @@
 
 #include "pricebot/clock.hpp"
 #include "pricebot/parser.hpp"
+#include "pricebot/sources.hpp"
 #include "pricebot/state.hpp"
 #include "pricebot/transport.hpp"
 
@@ -39,6 +40,9 @@ struct RefreshOptions {
     // shutdown that aborted a download says nothing about the source): both report RefreshOutcome::stopped and leave
     // their state as it was.
     std::function<bool()> stop_requested{};
+    // PRICE_BOT_PROVIDERS: live providers outside it are not attempted and are left out of the report. A `provider`
+    // outside it is refused (std::invalid_argument).
+    sources::Coverage coverage{};
 };
 
 enum class RefreshOutcome { manual, stored, failed, stopped };
@@ -62,7 +66,7 @@ struct RefreshReport {
 // The reference stores error[:500]: 500 code points.
 inline constexpr std::size_t kMaxErrorCodePoints = 500;
 
-// Throws std::invalid_argument for an unknown options.provider (the reference's message).
+// Throws std::invalid_argument for an unknown options.provider (the reference's message) or one the coverage leaves out.
 [[nodiscard]] RefreshReport refresh(const RefreshServices& services, const RefreshOptions& options = {});
 
 // The first `count` code points of UTF-8 `text` (an invalid byte counts as one).

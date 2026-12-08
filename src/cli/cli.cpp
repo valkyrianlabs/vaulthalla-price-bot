@@ -2,6 +2,7 @@
 #include "pricebot/cli.hpp"
 
 #include "pricebot/aws_offers.hpp"
+#include "pricebot/contract.hpp"
 #include "pricebot/daemon.hpp"
 #include "pricebot/files.hpp"
 #include "pricebot/host/openssl_signing.hpp"
@@ -12,7 +13,9 @@
 #include "pricebot/state.hpp"
 #include "pricebot/version.hpp"
 
+#include <algorithm>
 #include <array>
+#include <climits>
 #include <cstdlib>
 #include <optional>
 #include <random>
@@ -28,38 +31,57 @@ constexpr std::string_view kUsage =
     "usage: vaulthalla-price-bot <command> [options]\n"
     "\n"
     "commands:\n"
-    "  run                                       the hosted daemon: refresh, publish and wait, until SIGTERM or SIGINT\n"
+    "  run                                       the daemon: refresh, publish and wait, until SIGTERM or SIGINT\n"
     "  refresh [--live] [--provider KEY]         fetch, parse and store every provider's pricing source\n"
     "  publish [--out DIR | --release]           write the signed artifacts from the stored state (--release: as a new\n"
     "                                            release under PRICE_BOT_PUBLIC_DIR, as the daemon publishes)\n"
     "  check-sources (--live | --fixture-dir DIR) [--provider KEY]\n"
     "                                            parse each source and print the rates read; stores nothing\n"
-    "  validate DIR [--public-key PATH]          check a published directory against a public key\n"
+    "  validate (DIR | --bundle FILE) [--public-key PATH]\n"
+    "                                            check a published directory, or a catalog bundle on its own, against a\n"
+    "                                            public key\n"
     "  keygen                                    write a new Ed25519 signing key pair (never overwrites)\n"
+    "  contract                                  print the runtime contract (one line of JSON) for a supervisor\n"
     "  --version                                 print the version\n"
     "\n"
     "environment: PRICE_BOT_STATE_DIR (data/state), PRICE_BOT_PUBLIC_DIR (public/v1),\n"
-    "  PRICE_BOT_SIGNING_PRIVATE_KEY_PATH (.secrets/ed25519.key), PRICE_BOT_SIGNING_PUBLIC_KEY_PATH (.secrets/ed25519.pub),\n"
-    "  PRICE_BOT_LIVE (1 allows refresh without --live), PRICE_BOT_REFRESH_INTERVAL (run: 24h; 15m to 48h),\n"
-    "  TMPDIR (AWS downloads; default <state>/scratch)\n";
+    "  PRICE_BOT_SIGNING_PRIVATE_KEY_PATH (.secrets/ed25519.key) or PRICE_BOT_SIGNING_PRIVATE_KEY_FD (an inherited\n"
+    "  descriptor), PRICE_BOT_SIGNING_PUBLIC_KEY_PATH (optional check; validate and keygen: .secrets/ed25519.pub),\n"
+    "  PRICE_BOT_PROVIDERS (live providers to fetch and publish; unset: all), PRICE_BOT_LIVE (1 allows refresh without\n"
+    "  --live), PRICE_BOT_REFRESH_INTERVAL (run: 24h; 15m to 48h), TMPDIR (AWS downloads; default <state>/scratch)\n";
 
-constexpr std::array<std::string_view, 7> kVariables{
-    "PRICE_BOT_STATE_DIR",     "PRICE_BOT_PUBLIC_DIR",       "PRICE_BOT_SIGNING_PRIVATE_KEY_PATH",
-    "PRICE_BOT_SIGNING_PUBLIC_KEY_PATH", "PRICE_BOT_LIVE", "PRICE_BOT_REFRESH_INTERVAL", "TMPDIR"};
+constexpr std::array<std::string_view, 9> kVariables{
+    "PRICE_BOT_STATE_DIR",        "PRICE_BOT_PUBLIC_DIR", "PRICE_BOT_SIGNING_PRIVATE_KEY_PATH",
+    "PRICE_BOT_SIGNING_PRIVATE_KEY_FD", "PRICE_BOT_SIGNING_PUBLIC_KEY_PATH", "PRICE_BOT_PROVIDERS",
+    "PRICE_BOT_LIVE",             "PRICE_BOT_REFRESH_INTERVAL", "TMPDIR"};
+
+constexpr std::string_view kDefaultPrivateKey = ".secrets/ed25519.key";
+constexpr std::string_view kDefaultPublicKey = ".secrets/ed25519.pub";
 
 class UsageError : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
 
+// The environment or a key is unusable: `run` exits kConfig, other commands 1.
+class ConfigError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 struct Settings {
-    std::filesystem::path state_dir;
-    std::filesystem::path public_dir;
-    std::filesystem::path private_key;
-    std::filesystem::path public_key;
+    std::filesystem::path state_dir{};
+    std::filesystem::path public_dir{};
+    std::optional<std::filesystem::path> private_key_path{};  // set (non-empty) in the environment
+    std::optional<std::string> private_key_fd{};
+    std::optional<std::filesystem::path> public_key_path{};
     bool live_enabled{false};
-    std::string refresh_interval;
-    std::filesystem::path tmpdir;
+    std::string refresh_interval{};
+    std::filesystem::path tmpdir{};
+    std::optional<std::string> providers{};  // set, even to "" (manual providers only)
+
+    [[nodiscard]] std::filesystem::path private_key() const { return private_key_path.value_or(kDefaultPrivateKey); }
+    [[nodiscard]] std::filesystem::path public_key() const { return public_key_path.value_or(kDefaultPublicKey); }
 };
 
 Settings load_settings(const Environment& env) {
@@ -67,12 +89,32 @@ Settings load_settings(const Environment& env) {
         const auto it = env.find(std::string(name));
         return it == env.end() || it->second.empty() ? std::string(fallback) : it->second;
     };
+    const auto set = [&](std::string_view name) -> std::optional<std::string> {
+        const auto it = env.find(std::string(name));
+        return it == env.end() || it->second.empty() ? std::nullopt : std::optional<std::string>(it->second);
+    };
     std::string live = get("PRICE_BOT_LIVE", "0");
     for (char& c : live) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
-    return {get("PRICE_BOT_STATE_DIR", "data/state"), get("PRICE_BOT_PUBLIC_DIR", "public/v1"),
-            get("PRICE_BOT_SIGNING_PRIVATE_KEY_PATH", ".secrets/ed25519.key"),
-            get("PRICE_BOT_SIGNING_PUBLIC_KEY_PATH", ".secrets/ed25519.pub"), live == "1" || live == "true" || live == "yes",
-            get("PRICE_BOT_REFRESH_INTERVAL", ""), get("TMPDIR", "")};
+    Settings out{
+        .state_dir = get("PRICE_BOT_STATE_DIR", "data/state"),
+        .public_dir = get("PRICE_BOT_PUBLIC_DIR", "public/v1"),
+        .private_key_fd = set("PRICE_BOT_SIGNING_PRIVATE_KEY_FD"),
+        .live_enabled = live == "1" || live == "true" || live == "yes",
+        .refresh_interval = get("PRICE_BOT_REFRESH_INTERVAL", ""),
+        .tmpdir = get("TMPDIR", ""),
+    };
+    if (const auto path = set("PRICE_BOT_SIGNING_PRIVATE_KEY_PATH")) out.private_key_path = *path;
+    if (const auto path = set("PRICE_BOT_SIGNING_PUBLIC_KEY_PATH")) out.public_key_path = *path;
+    if (const auto it = env.find("PRICE_BOT_PROVIDERS"); it != env.end()) out.providers = it->second;
+    return out;
+}
+
+sources::Coverage coverage_of(const Settings& settings) {
+    try {
+        return sources::parse_coverage(settings.providers);
+    } catch (const std::invalid_argument& error) {
+        throw ConfigError(error.what());
+    }
 }
 
 // Options of one command: flags, --name VALUE / --name=VALUE, and positional arguments.
@@ -141,21 +183,47 @@ std::string version_line() {
     return line;
 }
 
-// The signing key, refusing a public key file that is not its public half (artifacts it would not verify). nullopt
-// after printing why.
-std::optional<host::OpenSslSigner> load_signer(const Settings& settings, std::ostream& err) {
-    std::error_code ec;
-    if (!std::filesystem::exists(settings.private_key, ec)) {
-        err << "no signing key at " << settings.private_key.string() << ": run `vaulthalla-price-bot keygen` first\n";
-        return std::nullopt;
+// The signing key, from PRICE_BOT_SIGNING_PRIVATE_KEY_FD (read once and closed) or the key file, refusing a public key
+// file that is not its public half (artifacts it would not verify). Throws ConfigError.
+host::OpenSslSigner load_signer(const Settings& settings) {
+    if (settings.private_key_fd && settings.private_key_path)
+        throw ConfigError("set PRICE_BOT_SIGNING_PRIVATE_KEY_PATH or PRICE_BOT_SIGNING_PRIVATE_KEY_FD, not both");
+    std::optional<host::OpenSslSigner> signer;
+    std::string source;
+    try {
+        if (settings.private_key_fd) {
+            const std::string& text = *settings.private_key_fd;
+            long long fd = 0;
+            const bool digits = !text.empty() && text.size() <= 10 &&
+                                std::all_of(text.begin(), text.end(), [](char c) { return c >= '0' && c <= '9'; });
+            if (digits) fd = std::stoll(text);
+            if (!digits || fd > INT_MAX)
+                throw ConfigError("PRICE_BOT_SIGNING_PRIVATE_KEY_FD must be a file descriptor number, not \"" + text + "\"");
+            source = "PRICE_BOT_SIGNING_PRIVATE_KEY_FD";
+            signer = host::OpenSslSigner::from_fd(static_cast<int>(fd));
+        } else {
+            const std::filesystem::path path = settings.private_key();
+            std::error_code ec;
+            if (!std::filesystem::exists(path, ec))
+                throw ConfigError("no signing key at " + path.string() + ": run `vaulthalla-price-bot keygen` first");
+            source = path.string();
+            signer = host::OpenSslSigner::from_file(path);
+        }
+    } catch (const host::KeyError& error) {
+        throw ConfigError(error.what());
     }
-    host::OpenSslSigner signer = host::OpenSslSigner::from_file(settings.private_key);
-    if (std::filesystem::exists(settings.public_key, ec) && files::read(settings.public_key) != signer.public_key_pem()) {
-        err << settings.public_key.string() << " is not the public half of " << settings.private_key.string()
-            << "; refusing to publish artifacts it would not verify\n";
-        return std::nullopt;
+    if (settings.public_key_path) {
+        std::string pem;
+        try {
+            pem = files::read(*settings.public_key_path);
+        } catch (const std::system_error& error) {
+            throw ConfigError(std::string("PRICE_BOT_SIGNING_PUBLIC_KEY_PATH: ") + error.what());
+        }
+        if (pem != signer->public_key_pem())
+            throw ConfigError(settings.public_key_path->string() + " is not the public half of " + source +
+                              "; refusing to publish artifacts it would not verify");
     }
-    return signer;
+    return std::move(*signer);
 }
 
 int refresh_command(const std::vector<std::string>& args, const Settings& settings, std::ostream& out, std::ostream& err,
@@ -169,12 +237,16 @@ int refresh_command(const std::vector<std::string>& args, const Settings& settin
     }
     const auto provider = value(options, "--provider");
     (void)selected_providers(provider);  // an unknown key is a usage error, before anything is fetched
+    const sources::Coverage coverage = coverage_of(settings);
+    if (provider && !coverage.covers(*provider))
+        throw std::invalid_argument("provider '" + *provider + "' is not covered by PRICE_BOT_PROVIDERS");
     const daemon::InstanceLock lock(settings.state_dir);
     const parse::InProcessParser parser;
     FileStateStore state(settings.state_dir);
     const std::unique_ptr<Transport> transport = services.transport();
     const RefreshReport report =
-        refresh({*transport, parser, state, clock_of(services), scratch_of(services, settings)}, {provider});
+        refresh({*transport, parser, state, clock_of(services), scratch_of(services, settings)},
+                {.provider = provider, .coverage = coverage});
     for (const ProviderRefresh& p : report.providers) {
         if (!p.state_problem.empty()) err << "warning: " << p.state_problem << '\n';
         switch (p.outcome) {
@@ -207,21 +279,22 @@ int publish_command(const std::vector<std::string>& args, const Settings& settin
     const bool release = options.flags.contains("--release");
     if (release && value(options, "--out")) throw UsageError("pass at most one of --out or --release");
     const std::filesystem::path target = value(options, "--out").value_or(settings.public_dir.string());
-    const auto signer = load_signer(settings, err);
-    if (!signer) return 1;
-    const std::string public_pem = signer->public_key_pem();
+    const sources::Coverage coverage = coverage_of(settings);
+    const host::OpenSslSigner signer = load_signer(settings);
+    const std::string public_pem = signer.public_key_pem();
     const daemon::InstanceLock lock(settings.state_dir);
     const FileStateStore state(settings.state_dir);
     if (release) {
         // Validated against the key's public half before `current` moves.
-        const daemon::ReleaseResult result = daemon::publish_release(
-            state, *signer, host::OpenSslVerifier::from_pem(public_pem), clock_of(services), settings.public_dir);
+        const daemon::ReleaseResult result =
+            daemon::publish_release(state, signer, host::OpenSslVerifier::from_pem(public_pem), clock_of(services),
+                                    settings.public_dir, daemon::kKeptReleases, coverage);
         for (const auto& problem : result.publish.state_problems) err << "warning: " << problem << '\n';
         out << "Published " << result.publish.manifest.profile_count << " profiles as release " << result.name << " in "
             << settings.public_dir.string() << " (current), " << result.pruned.size() << " old release(s) pruned\n";
         return 0;
     }
-    const PublishResult result = publish(state, *signer, clock_of(services), target);
+    const PublishResult result = publish(state, signer, clock_of(services), target, coverage);
     for (const auto& problem : result.state_problems) err << "warning: " << problem << '\n';
     for (const auto& path : result.removed) out << "removed " << path.string() << " (no longer published)\n";
     // What was written must verify with the key consumers pin.
@@ -291,15 +364,23 @@ int check_sources_command(const std::vector<std::string>& args, const Settings& 
 }
 
 int validate_command(const std::vector<std::string>& args, const Settings& settings, std::ostream& out, std::ostream& err) {
-    const Options options = parse_options(args, {}, {"--public-key"}, 1);
-    if (options.positional.empty()) throw UsageError("validate needs the published directory");
-    std::filesystem::path directory = options.positional[0];
-    if (directory.filename() == "manifest.json") directory = directory.parent_path();  // the reference's form
-    if (directory.empty()) directory = ".";
-    const std::filesystem::path key = value(options, "--public-key").value_or(settings.public_key.string());
+    const Options options = parse_options(args, {}, {"--public-key", "--bundle"}, 1);
+    const auto bundle = value(options, "--bundle");
+    if (bundle.has_value() == !options.positional.empty())
+        throw UsageError("validate needs either the published directory or --bundle FILE");
+    const std::filesystem::path key = value(options, "--public-key").value_or(settings.public_key().string());
     try {
+        if (bundle) {
+            const ValidationResult result = validate_bundle(read_bundle_file(*bundle), host::OpenSslVerifier::from_file(key));
+            out << "Validated bundle " << *bundle << " (" << result.manifest.profile_count << " profiles)\n";
+            return 0;
+        }
+        std::filesystem::path directory = options.positional[0];
+        if (directory.filename() == "manifest.json") directory = directory.parent_path();  // the reference's form
+        if (directory.empty()) directory = ".";
         const ValidationResult result = validate(directory, host::OpenSslVerifier::from_file(key));
-        out << "Validated " << directory.string() << " (" << result.manifest.profile_count << " profiles)\n";
+        out << "Validated " << directory.string() << " (" << result.manifest.profile_count << " profiles"
+            << (result.bundle ? ", and " + std::string(kBundleFile) : std::string()) << ")\n";
         return 0;
     } catch (const ValidationError& error) {
         err << "validation failed: " << error.what() << '\n';
@@ -314,13 +395,14 @@ int run_command(const std::vector<std::string>& args, const Settings& settings, 
     if (!settings.refresh_interval.empty()) {
         const auto parsed = daemon::parse_interval(settings.refresh_interval);
         if (!parsed || *parsed < daemon::kMinInterval || *parsed > daemon::kMaxInterval)
-            throw UsageError("PRICE_BOT_REFRESH_INTERVAL must be seconds or a form like 90m, 24h or 2d, from 15m to 48h, "
-                             "not \"" + settings.refresh_interval + "\"");
+            throw ConfigError("PRICE_BOT_REFRESH_INTERVAL must be seconds or a form like 90m, 24h or 2d, from 15m to 48h, "
+                              "not \"" + settings.refresh_interval + "\"");
         interval = *parsed;
     }
-    const auto signer = load_signer(settings, err);
-    if (!signer) return 1;
-    const host::OpenSslVerifier verifier = host::OpenSslVerifier::from_pem(signer->public_key_pem());
+    const sources::Coverage coverage = coverage_of(settings);
+    // Read once, here: a key delivered through a descriptor is gone from it afterwards.
+    const host::OpenSslSigner signer = load_signer(settings);
+    const host::OpenSslVerifier verifier = host::OpenSslVerifier::from_pem(signer.public_key_pem());
     const daemon::InstanceLock lock(settings.state_dir);
 
     const StopSignal never;
@@ -333,11 +415,12 @@ int run_command(const std::vector<std::string>& args, const Settings& settings, 
         .scratch_dir = scratch_of(services, settings),
         .interval = interval,
         .keep_releases = daemon::kKeptReleases,
+        .coverage = coverage,
     };
     const daemon::Services daemon_services{
         .transport = services.transport,
         .parser = parser,
-        .signer = *signer,
+        .signer = signer,
         .verifier = verifier,
         .clock = clock_of(services),
         .stop = services.stop != nullptr ? *services.stop : never,
@@ -349,13 +432,32 @@ int run_command(const std::vector<std::string>& args, const Settings& settings, 
 
 int keygen_command(const std::vector<std::string>& args, const Settings& settings, std::ostream& out) {
     (void)parse_options(args, {}, {}, 0);
-    host::write_new_key_pair(settings.private_key, settings.public_key);
-    out << "Wrote private key " << settings.private_key.string() << " (mode 0600) and public key "
-        << settings.public_key.string() << '\n';
+    host::write_new_key_pair(settings.private_key(), settings.public_key());
+    out << "Wrote private key " << settings.private_key().string() << " (mode 0600) and public key "
+        << settings.public_key().string() << '\n';
+    return 0;
+}
+
+int contract_command(const std::vector<std::string>& args, std::ostream& out) {
+    (void)parse_options(args, {}, {}, 0);
+    out << json::dump(contract_document()) << '\n';
     return 0;
 }
 
 }  // namespace
+
+json::Value contract_document() {
+    json::Value commands = json::Value::array();
+    for (const std::string_view name : contract::kCommands) commands.push_back(std::string(name));
+    return {
+        {"contract", contract::kVersion},
+        {"artifact_format", contract::kArtifactFormat},
+        {"bundle", contract::kBundleFormat},
+        {"version", version()},
+        {"commit", commit().empty() ? json::Value(nullptr) : json::Value(std::string(commit()))},
+        {"commands", std::move(commands)},
+    };
+}
 
 int run(const std::vector<std::string>& args, const Environment& environment, std::ostream& out, std::ostream& err,
         const Services& services) {
@@ -373,17 +475,26 @@ int run(const std::vector<std::string>& args, const Environment& environment, st
         return 0;
     }
     const Settings settings = load_settings(environment);
+    // `run` reports what a supervisor needs to tell apart (contract.hpp exit_code); the other commands keep 1 and 2.
+    const bool is_run = command == "run";
     try {
-        if (command == "run") return run_command(args, settings, err, services);
+        if (is_run) return run_command(args, settings, err, services);
         if (command == "refresh") return refresh_command(args, settings, out, err, services);
         if (command == "publish") return publish_command(args, settings, out, err, services);
         if (command == "check-sources") return check_sources_command(args, settings, out, services);
         if (command == "validate") return validate_command(args, settings, out, err);
         if (command == "keygen") return keygen_command(args, settings, out);
+        if (command == "contract") return contract_command(args, out);
         throw UsageError("unknown command " + command);
     } catch (const UsageError& error) {
         err << "error: " << error.what() << "\n\n" << kUsage;
-        return 2;
+        return is_run ? contract::exit_code::kUsage : 2;
+    } catch (const ConfigError& error) {
+        err << "error: " << error.what() << '\n';
+        return is_run ? contract::exit_code::kConfig : 1;
+    } catch (const daemon::LockHeld& error) {
+        err << "error: " << error.what() << '\n';
+        return is_run ? contract::exit_code::kLockHeld : 1;
     } catch (const std::invalid_argument& error) {  // an unknown --provider
         err << "error: " << error.what() << '\n';
         return 2;

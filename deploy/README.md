@@ -154,3 +154,9 @@ commands work any time:
     --public-key /etc/vaulthalla-price-bot/signing.pub
 /srv/vaulthalla-price-bot/current/bin/vaulthalla-price-bot check-sources --live --provider wasabi
 ```
+
+## Request logging
+
+The vhost keeps no request log (`access_log off`, on the HTTPS server and on the port-80 redirect), does not log
+missing files, and writes its error log at `crit` only. That is what this configuration does, and anyone can read it
+here; it is an operational assurance, not something a client can verify remotely.

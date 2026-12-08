@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Valkyrian Labs LLC
 #include "pricebot/daemon.hpp"
 
+#include "pricebot/contract.hpp"
 #include "pricebot/files.hpp"
 #include "pricebot/models.hpp"
 #include "pricebot/refresh.hpp"
@@ -108,10 +109,10 @@ struct StateSummary {
     std::vector<std::string> never_attempted;  // live providers without a recorded attempt
 };
 
-StateSummary summarize(const StateStore& state) {
+StateSummary summarize(const StateStore& state, const sources::Coverage& coverage) {
     StateSummary out;
     for (const sources::Source& source : sources::all()) {
-        if (source.kind == sources::Kind::manual) continue;
+        if (source.kind == sources::Kind::manual || !coverage.covers(source.provider)) continue;
         const StateLoad load = state.load(source.provider);
         if (!load.state || !load.state->latest_attempt) {
             out.never_attempted.emplace_back(source.provider);
@@ -182,12 +183,14 @@ bool refresh_step(const Config& config, const Services& services, const Clock& c
     std::vector<ProviderRefresh> outcomes;
     if (only.empty()) {
         services.log << "refresh: every provider\n";
-        RefreshReport report = refresh(refresh_services, {std::nullopt, stop_requested});
+        RefreshReport report =
+            refresh(refresh_services, {.provider = std::nullopt, .stop_requested = stop_requested, .coverage = config.coverage});
         outcomes = std::move(report.providers);
     } else {
         for (const std::string& provider : only) {
             services.log << "refresh: " << provider << " (no attempt recorded yet)\n";
-            RefreshReport report = refresh(refresh_services, {provider, stop_requested});
+            RefreshReport report =
+                refresh(refresh_services, {.provider = provider, .stop_requested = stop_requested, .coverage = config.coverage});
             for (ProviderRefresh& outcome : report.providers) outcomes.push_back(std::move(outcome));
         }
     }
@@ -221,8 +224,9 @@ bool refresh_step(const Config& config, const Services& services, const Clock& c
     return true;
 }
 
-void write_health(const std::filesystem::path& public_dir, const HealthInputs& inputs, const StateStore& state,
+void write_health(const std::filesystem::path& public_dir, HealthInputs& inputs, const StateStore& state, const Clock& clock,
                   std::ostream& log) {
+    inputs.updated_at = clock.now();
     try {
         const json::Value document = health_document(inputs, state);
         files::write_atomic(public_dir / kHealthFile, json::artifact_bytes(document), 0644);
@@ -297,7 +301,7 @@ InstanceLock::~InstanceLock() {
 // ╭──────────────────────────────── RELEASES ────────────────────────────────╮
 
 ReleaseResult publish_release(const StateStore& state, const Signer& signer, const Verifier& verifier, const Clock& clock,
-                              const std::filesystem::path& public_dir, std::size_t keep) {
+                              const std::filesystem::path& public_dir, std::size_t keep, const sources::Coverage& coverage) {
     keep = std::max<std::size_t>(keep, 1);
     const auto releases = public_dir / kReleases;
     std::filesystem::create_directories(releases);
@@ -313,7 +317,7 @@ ReleaseResult publish_release(const StateStore& state, const Signer& signer, con
         if (errno != EEXIST || n >= 1000) fail("cannot create release directory", directory);
     }
     try {
-        result.publish = publish(state, signer, clock, directory);
+        result.publish = publish(state, signer, clock, directory, coverage);
         (void)validate(directory, verifier);
         fsync_tree(directory);
         files::fsync_directory(releases);
@@ -340,6 +344,7 @@ json::Value health_document(const HealthInputs& inputs, const StateStore& state)
     json::Value providers = json::Value::object();
     bool every_live_ok = true;
     for (const sources::Source& source : sources::all()) {
+        if (!inputs.coverage.covers(source.provider)) continue;
         json::Value entry = {{"status", "manual"}, {"retrieved_at", nullptr}, {"failing_since", nullptr}};
         if (source.kind != sources::Kind::manual) {
             const StateLoad load = state.load(source.provider);
@@ -358,14 +363,17 @@ json::Value health_document(const HealthInputs& inputs, const StateStore& state)
         }
         providers[std::string(source.provider)] = std::move(entry);
     }
-    const char* status = !inputs.published ? "failing" : every_live_ok ? "ok" : "degraded";
+    const char* status = !inputs.published ? (inputs.starting ? "starting" : "failing") : every_live_ok ? "ok" : "degraded";
     return {
         {"format", kHealthFormat},
         {"service", "vaulthalla-price-bot"},
+        {"contract", contract::kVersion},
         {"version", inputs.version},
         {"commit", inputs.commit.empty() ? json::Value(nullptr) : json::Value(inputs.commit)},
+        {"pid", inputs.pid},
         {"status", status},
         {"started_at", iso_utc(inputs.started_at)},
+        {"updated_at", iso_utc(inputs.updated_at)},
         {"last_refresh_at", time_value(inputs.last_refresh_at)},
         {"last_publish_at", time_value(inputs.last_publish_at)},
         {"expires_at", time_value(inputs.expires_at)},
@@ -376,6 +384,7 @@ json::Value health_document(const HealthInputs& inputs, const StateStore& state)
 
 Status health_status(const json::Value& document) {
     const std::string status = document.at("status").get<std::string>();
+    if (status == "starting") return Status::starting;
     return status == "ok" ? Status::ok : status == "degraded" ? Status::degraded : Status::failing;
 }
 
@@ -387,13 +396,22 @@ int run(const Config& config, const Services& services) {
     FileStateStore state(config.state_dir);
     std::filesystem::create_directories(config.public_dir);
 
-    HealthInputs health{.version = std::string(version()), .commit = std::string(commit()), .started_at = clock.now()};
+    HealthInputs health{.version = std::string(version()),
+                        .commit = std::string(commit()),
+                        .pid = static_cast<long long>(::getpid()),
+                        .started_at = clock.now(),
+                        .starting = true,
+                        .coverage = config.coverage};
     seed_from_current(config.public_dir, health);
+    // A release from an earlier run is still being served until this run replaces it.
+    health.published = health.last_publish_at.has_value();
     log << "vaulthalla-price-bot " << health.version << (health.commit.empty() ? "" : " (commit " + health.commit + ")")
         << " starting: refresh every " << format_duration(config.interval) << " (jitter "
         << static_cast<int>(kJitter * 100) << "%)\n";
 
-    const StateSummary summary = summarize(state);
+    write_health(config.public_dir, health, state, clock, log);
+
+    const StateSummary summary = summarize(state, config.coverage);
     const Seconds start = clock.now();
     bool refresh_due = !summary.newest_attempt || start - *summary.newest_attempt >= config.interval;
     std::vector<std::string> catch_up;
@@ -442,7 +460,8 @@ int run(const Config& config, const Services& services) {
             health.published = false;
             log << "cycle failed: " << error.what() << "; retrying in " << format_duration(backoff) << '\n';
         }
-        write_health(config.public_dir, health, state, log);
+        health.starting = false;
+        write_health(config.public_dir, health, state, clock, log);
 
         Seconds wake = next_refresh;
         if (!cycle_ok) {
@@ -453,8 +472,11 @@ int run(const Config& config, const Services& services) {
         } else {
             log << "waiting until " << iso_utc(wake) << " (next refresh)\n";
         }
-        for (Seconds now = clock.now(); now < wake && !services.stop.stop_requested(); now = clock.now())
-            (void)clock.wait_for(wake - now, services.stop);
+        // health.json is rewritten at least once per interval, so a wait longer than that is cut into parts.
+        for (Seconds now = clock.now(); now < wake && !services.stop.stop_requested(); now = clock.now()) {
+            (void)clock.wait_for(std::min<std::chrono::seconds>(wake - now, config.interval), services.stop);
+            if (!services.stop.stop_requested() && clock.now() < wake) write_health(config.public_dir, health, state, clock, log);
+        }
         if (clock.now() >= next_refresh) refresh_due = true;
     }
     log << "stopping\n";
