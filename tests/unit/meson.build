@@ -11,6 +11,7 @@ pricebot_tests = executable('pricebot-tests',
     'test_json.cpp',
     'test_models.cpp',
     'test_parse_utilities.cpp',
+    'test_parsers.cpp',
   ),
   dependencies: [pricebot_parse_dep, gtest_dep],
   cpp_args: [
