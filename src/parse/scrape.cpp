@@ -103,7 +103,8 @@ Decimal price_in(std::string_view cell, std::string_view label) {
     const auto match = dollar.search(cell);
     if (!match) throw ParseError::value_error("Could not parse decimal for " + std::string(label) + " from " + text::repr(cell));
     std::string figure;
-    for (const char c : match->group(1).value_or(""))
+    const std::string_view digits = match->group(1).value_or("");
+    for (const char c : digits)
         if (c != ',') figure += c;
     while (!figure.empty() && figure.back() == '.') figure.pop_back();  // .rstrip(".")
     return decimal_from_capture(figure);

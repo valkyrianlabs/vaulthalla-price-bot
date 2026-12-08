@@ -220,7 +220,10 @@ TEST(Parsers, SurviveMalformedAwsSnapshots) {
     ASSERT_EQ(parse::aws_s3_profiles(json::dump(one_region), inputs).size(), 2u);
     const std::vector<json::Value> replacements{nullptr, 0, true, "", "x", json::Value::array({"a"}), json::Value::object()};
     std::set<std::string> pointers;  // every leaf and every object or array above one, by JSON pointer
-    for (const auto& [pointer, leaf] : one_region.flatten().items()) {
+    // Named, not iterated as a temporary: before C++23's lifetime extension in range-for (not in GCC 14), items() of a
+    // temporary outlives the value it refers to.
+    const json::Value flat = one_region.flatten();
+    for (const auto& [pointer, leaf] : flat.items()) {
         for (json::Value::json_pointer at(pointer); !at.empty(); at = at.parent_pointer()) pointers.insert(at.to_string());
     }
     std::size_t attempts = 0;
