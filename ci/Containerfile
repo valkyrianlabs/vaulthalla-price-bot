@@ -1,0 +1,60 @@
+# Release build environment for vaulthalla-price-bot: the Debian package build and the vl-release transaction
+# (.github/workflows/release.yml). Built and run by ci/run-ci (the same script every Valkyrian Labs repository uses);
+# nothing here touches the host, and steps may sudo freely inside the container.
+#
+# The base image and toolchain are vaulthalla-server's (its ci/Containerfile): Ubuntu 24.04 pinned by digest, g++ 14 as
+# the default `cc`/`c++`, Debian packaging tools, vl-release and gh. Packages: every debian/control Build-Depends,
+# lintian, python3-cryptography (a signed `vlr github-release` verifies SHA256SUMS.minisig), jq and git for the release
+# steps. Keep it in step with debian/control.
+FROM docker.io/library/ubuntu:24.04@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
+
+# Set by ci/run-ci: the newest vl-release in the APT index. Part of the image tag, so a vl-release release rebuilds it.
+ARG VALKYRIANLABS_TOOLS=""
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    HOME=/home/ci \
+    CI=true
+
+# Package archives sometimes fail requests: retry downloads, and stop on an incomplete package index.
+RUN printf '%s\n' 'Acquire::Retries "8";' 'APT::Update::Error-Mode "any";' > /etc/apt/apt.conf.d/80-ci-retries
+
+# ci-retry COMMAND [ARGS...]: up to 10 attempts, 5 s, 10 s, 15 s ... apart (as vaulthalla-server's image).
+RUN printf '%s\n' '#!/bin/sh' \
+      '# ci-retry COMMAND [ARGS...]: run COMMAND; if it fails, try again, 10 attempts in all, 5 s, 10 s ... apart.' \
+      'attempt=1' \
+      'while :; do' \
+      '  "$@" && exit 0' \
+      '  status=$?' \
+      '  [ "$attempt" -lt 10 ] || exit "$status"' \
+      '  echo "ci-retry: attempt $attempt of 10 failed (status $status), retrying in $((attempt * 5)) s: $*" >&2' \
+      '  sleep "$((attempt * 5))"' \
+      '  attempt=$((attempt + 1))' \
+      'done' > /usr/local/bin/ci-retry \
+ && chmod 0755 /usr/local/bin/ci-retry
+
+RUN ci-retry apt-get update \
+ && ci-retry apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+ && install -d -m 0755 /etc/apt/keyrings \
+ && curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 https://apt.valkyrianlabs.com/pubkey.gpg -o /etc/apt/keyrings/valkyrianlabs.gpg \
+ && curl -fsSL --retry 8 --retry-all-errors --retry-delay 2 https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli.gpg \
+ && chmod 0644 /etc/apt/keyrings/*.gpg \
+ && echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/valkyrianlabs.gpg] https://apt.valkyrianlabs.com stable main" > /etc/apt/sources.list.d/valkyrianlabs.list \
+ && echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/githubcli.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
+ && ci-retry apt-get update \
+ && ci-retry apt-get install -y --no-install-recommends \
+      sudo git jq file python3 python3-cryptography gcc-14 g++-14 build-essential \
+      debhelper devscripts dpkg-dev fakeroot lintian \
+      meson ninja-build pkg-config libcurl4-openssl-dev libssl-dev \
+      gh vl-release \
+ && echo 'ALL ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/ci \
+ && chmod 0440 /etc/sudoers.d/ci \
+ && rm -rf /var/lib/apt/lists/* \
+ && echo "tools: ${VALKYRIANLABS_TOOLS}" && vlr --version && gh --version | head -1 \
+ && update-alternatives --install /usr/bin/cc cc /usr/bin/gcc-14 100 \
+ && update-alternatives --install /usr/bin/c++ c++ /usr/bin/g++-14 100 \
+ && c++ --version | head -1
+
+# HOME for whichever host uid ci/run-ci maps in (--userns=keep-id).
+RUN install -d -m 1777 /home/ci
+
+WORKDIR /workspace
