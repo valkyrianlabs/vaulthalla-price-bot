@@ -42,14 +42,23 @@ gumbo_dep = subproject('gumbo-parser', default_options: third_party_options).get
 
 inc = include_directories('include')
 
-# Models, exact decimal, stable JSON, the profile constructors and the Parser interface (later: refresh and fallback,
-# state store, publish/sign/validate).
+# Models, exact decimal, stable JSON, the profile constructors; the Parser, Transport, Signer/Verifier, Clock and
+# StateStore interfaces; the compiled-in sources, the AWS offer trimming, refresh with fallback, the file state store,
+# publish and validate; SHA-256 and base64. No dependency beyond nlohmann/json and the C++ and POSIX libraries.
 pricebot_core_lib = static_library('pricebot_core',
   files(
+    'src/core/aws_offers.cpp',
+    'src/core/clock.cpp',
     'src/core/decimal.cpp',
+    'src/core/digest.cpp',
+    'src/core/files.cpp',
     'src/core/json.cpp',
     'src/core/models.cpp',
     'src/core/profile_builder.cpp',
+    'src/core/publish.cpp',
+    'src/core/refresh.cpp',
+    'src/core/sources.cpp',
+    'src/core/state.cpp',
     'src/core/version.cpp',
   ),
   include_directories: inc,
