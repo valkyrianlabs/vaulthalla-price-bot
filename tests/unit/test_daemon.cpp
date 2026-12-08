@@ -361,7 +361,7 @@ TEST(DaemonRun, RefusesAnIntervalOutsideItsRange) {
         Bot bot(dir);
         bot.environment["PRICE_BOT_REFRESH_INTERVAL"] = std::string(value);
         const auto result = bot.run({"run"});
-        EXPECT_EQ(result.code, 2) << value;
+        EXPECT_EQ(result.code, 78) << value;  // a configuration error: restarting will not help
         EXPECT_TRUE(contains(result.err, "PRICE_BOT_REFRESH_INTERVAL")) << result.err;
         EXPECT_TRUE(bot.web.requests.empty());
     }
@@ -372,7 +372,7 @@ TEST(DaemonRun, NeedsTheSigningKey) {
     Bot bot(dir);
     bot.environment["PRICE_BOT_SIGNING_PRIVATE_KEY_PATH"] = (dir / "missing.key").string();
     const auto result = bot.run({"run"});
-    EXPECT_EQ(result.code, 1);
+    EXPECT_EQ(result.code, 78);
     EXPECT_TRUE(contains(result.err, "no signing key")) << result.err;
     EXPECT_TRUE(bot.web.requests.empty());
 }
@@ -494,8 +494,10 @@ TEST_F(Health, OkWhenEveryLiveProviderSucceeded) {
     EXPECT_EQ(daemon::health_status(document), daemon::Status::ok);
     std::set<std::string> keys;
     for (auto it = document.begin(); it != document.end(); ++it) keys.insert(it.key());
-    EXPECT_EQ(keys, (std::set<std::string>{"commit", "expires_at", "format", "last_publish_at", "last_refresh_at",
-                                           "next_refresh_at", "providers", "service", "started_at", "status", "version"}));
+    EXPECT_EQ(keys, (std::set<std::string>{"commit", "contract", "expires_at", "format", "last_publish_at", "last_refresh_at",
+                                           "next_refresh_at", "pid", "providers", "service", "started_at", "status",
+                                           "updated_at", "version"}));
+    EXPECT_EQ(document.at("contract"), 1);
     EXPECT_TRUE(document.at("commit").is_null());
     EXPECT_EQ(document.at("version"), "9.9.9");
     EXPECT_EQ(document.at("next_refresh_at"), "2026-12-08T12:00:00Z");
@@ -553,7 +555,7 @@ TEST(InstanceLock, ASecondHolderFailsAtOnce) {
         EXPECT_THROW(daemon::InstanceLock second(dir / "state"), daemon::LockHeld);
         struct stat info {};
         ASSERT_EQ(::stat((dir / "state").c_str(), &info), 0);
-        EXPECT_EQ(info.st_mode & 0777, 0700u);
+        EXPECT_EQ(static_cast<unsigned>(info.st_mode & 0777), 0700u);
     }
     EXPECT_NO_THROW(daemon::InstanceLock again(dir / "state"));
 }
@@ -568,7 +570,7 @@ TEST(InstanceLock, RefreshPublishAndRunRefuseWhileItIsHeld) {
          {std::vector<std::string>{"refresh", "--live"}, {"publish", "--out", (dir / "out").string()}, {"publish", "--release"},
           {"run"}}) {
         const auto result = bot.run(args);
-        EXPECT_EQ(result.code, 1) << args[0];
+        EXPECT_EQ(result.code, args[0] == "run" ? 75 : 1) << args[0];  // run: "held, do not restart at once"
         EXPECT_TRUE(contains(result.err, "another vaulthalla-price-bot process holds")) << result.err;
     }
     EXPECT_TRUE(bot.web.requests.empty());

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Valkyrian Labs LLC
 //
-// vaulthalla-price-bot: the hosted daemon (vaulthalla-server#547). Commands and configuration: pricebot/cli.hpp.
+// vaulthalla-price-bot (vaulthalla-server#547). Commands and configuration: pricebot/cli.hpp; the contract with a
+// supervising process: docs/runtime-contract.md.
 #include "pricebot/cli.hpp"
 #include "pricebot/host/curl_transport.hpp"
 #include "pricebot/stop.hpp"
@@ -18,7 +19,7 @@ int main(int argc, char** argv) {
     static const StopSignal stop;
     if (!args.empty() && args[0] == "run") install_stop_handlers(stop);
     const cli::Services services{
-        .transport = [] { return std::make_unique<host::CurlTransport>(); },
+        .transport = [] { return std::make_unique<host::CurlTransport>(&stop); },
         .clock = &clock,
         .scratch_dir = {},
         .stop = &stop,

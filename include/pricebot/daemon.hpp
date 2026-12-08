@@ -6,6 +6,7 @@
 #include "pricebot/parser.hpp"
 #include "pricebot/publish.hpp"
 #include "pricebot/signing.hpp"
+#include "pricebot/sources.hpp"
 #include "pricebot/state.hpp"
 #include "pricebot/stop.hpp"
 #include "pricebot/transport.hpp"
@@ -22,14 +23,15 @@
 #include <string_view>
 #include <vector>
 
-// The hosted daemon (`vaulthalla-price-bot run`), for the owner's central instance at storage-rates-api.vaulthalla.cloud
-// only (vaulthalla-server#547): self-hosting nodes will run the libraries inside the server instead. It opens no
+// The daemon (`vaulthalla-price-bot run`): the hosted instance at storage-rates-api.vaulthalla.cloud under systemd, and
+// the same executable run by Vaulthalla Server's watchdog on a self-hosting node (docs/runtime-contract.md). It opens no
 // listener. It refreshes every provider, publishes, writes health.json and waits, over and over; nginx serves the files.
 //
 // The public directory it maintains:
 //   releases/<UTC timestamp>/   one complete published artifact set each (publish.hpp), the newest kKeptReleases kept
 //   current -> releases/<...>   the release being served, repointed atomically once a release is complete and valid
-//   health.json                 the daemon's state (health_document), replaced atomically after every cycle
+//   health.json                 the daemon's state (health_document), replaced atomically at start, after every cycle
+//                               and at least once per refresh interval
 // A reader following `current` therefore never sees a manifest that disagrees with its signature or its profiles.
 namespace vh::pricebot::daemon {
 
@@ -92,40 +94,48 @@ struct ReleaseResult {
 // `verifier`, fsyncs every directory in it, then repoints <public_dir>/current (a temporary symlink renamed over it)
 // and prunes all but the newest `keep` releases (never the one being served). A release that fails to publish or
 // validate is removed and `current` is left as it was. Throws what publish and validate throw, and
-// std::system_error.
+// std::system_error. Only providers `coverage` covers are published.
 ReleaseResult publish_release(const StateStore& state, const Signer& signer, const Verifier& verifier, const Clock& clock,
-                              const std::filesystem::path& public_dir, std::size_t keep = kKeptReleases);
+                              const std::filesystem::path& public_dir, std::size_t keep = kKeptReleases,
+                              const sources::Coverage& coverage = {});
 
 // The release `current` names ("20261207T120000Z"), or nullopt when there is none.
 [[nodiscard]] std::optional<std::string> current_release(const std::filesystem::path& public_dir);
 
 // ╭───────────────────────────────── HEALTH ─────────────────────────────────╮
 
-enum class Status { ok, degraded, failing };
+enum class Status { starting, ok, degraded, failing };
 
 struct HealthInputs {
-    std::string version;
-    std::string commit;  // empty: not known
+    std::string version{};
+    std::string commit{};  // empty: not known
+    long long pid{0};
     Seconds started_at{};
+    Seconds updated_at{};  // when this document was written
     std::optional<Seconds> last_refresh_at{};
     std::optional<Seconds> last_publish_at{};
     std::optional<Seconds> expires_at{};
     std::optional<Seconds> next_refresh_at{};
     bool published{false};  // the latest cycle published (false: nothing could be published)
+    bool starting{false};   // no cycle has finished yet; with nothing published the status is "starting"
+    sources::Coverage coverage{};  // the live providers listed under "providers"
 };
 
 // health.json, as written to <public_dir>/health.json and served at /health:
 //
-//   {"format": "vaulthalla.price-bot.health.v1", "service": "vaulthalla-price-bot",
-//    "version": "0.1.0", "commit": "<hex>" | null, "status": "ok" | "degraded" | "failing",
-//    "started_at": "...", "last_refresh_at": "..." | null, "last_publish_at": "..." | null,
+//   {"format": "vaulthalla.price-bot.health.v1", "service": "vaulthalla-price-bot", "contract": 1,
+//    "version": "0.1.0", "commit": "<hex>" | null, "pid": 1234,
+//    "status": "starting" | "ok" | "degraded" | "failing",
+//    "started_at": "...", "updated_at": "...", "last_refresh_at": "..." | null, "last_publish_at": "..." | null,
 //    "expires_at": "..." | null, "next_refresh_at": "..." | null,
 //    "providers": {"<provider>": {"status": "ok" | "failing" | "never_fetched" | "manual",
 //                                 "retrieved_at": "..." | null, "failing_since": "..." | null}, ...}}
 //
-// Per live provider: its latest attempt (ok or failing), retrieved_at of its latest successful fetch, failing_since
-// while it fails. status is "ok" when the latest cycle published and every live provider's latest attempt succeeded,
-// "degraded" when it published but some did not, "failing" when nothing could be published. Times are ISO 8601 UTC.
+// Per covered live provider (and every manual one): its latest attempt (ok or failing), retrieved_at of its latest
+// successful fetch, failing_since while it fails; providers the coverage leaves out are not listed. status is
+// "starting" before the first cycle has finished when nothing is being served yet, "ok" when the latest cycle published
+// and every covered live provider's latest attempt succeeded, "degraded" when it published but some did not, "failing"
+// when nothing could be published. Times are ISO 8601 UTC.
 // Never error text, host paths or anything secret: it is public.
 [[nodiscard]] json::Value health_document(const HealthInputs& inputs, const StateStore& state);
 [[nodiscard]] Status health_status(const json::Value& document);
@@ -138,6 +148,7 @@ struct Config {
     std::filesystem::path scratch_dir;  // AWS offer downloads
     std::chrono::seconds interval{kDefaultInterval};
     std::size_t keep_releases{kKeptReleases};
+    sources::Coverage coverage{};  // PRICE_BOT_PROVIDERS: the live providers refreshed and published
 };
 
 struct Services {
@@ -151,7 +162,9 @@ struct Services {
     std::ostream& log;                    // one line per event (stderr, for journald)
 };
 
-// The loop, until `services.stop` is requested; the caller holds the InstanceLock. On start it refreshes at once when
+// The loop, until `services.stop` is requested; the caller holds the InstanceLock. It writes health.json before anything
+// else, after every cycle, and while waiting at least once per interval (a wait longer than the interval, which the
+// jitter or a backoff can make, is cut into parts). On start it refreshes at once when
 // no live provider has a recorded attempt or the newest attempt is at least one interval old; otherwise it publishes
 // from the stored state at once and waits out the remainder (refreshing at once any live provider that has never been
 // attempted, such as one a new version added). After every refresh it publishes, even when every fetch failed: the

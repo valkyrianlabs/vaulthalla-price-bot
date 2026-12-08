@@ -2,6 +2,7 @@
 #pragma once
 
 #include "pricebot/clock.hpp"
+#include "pricebot/json.hpp"
 #include "pricebot/stop.hpp"
 #include "pricebot/transport.hpp"
 
@@ -13,7 +14,8 @@
 #include <string>
 #include <vector>
 
-// The `vaulthalla-price-bot` command line (the hosted daemon's):
+// The `vaulthalla-price-bot` command line. What a supervising process relies on (contract, exit codes, health.json,
+// key delivery, provider coverage) is docs/runtime-contract.md.
 //
 //   run                                        the daemon: refresh, publish, wait, until SIGTERM/SIGINT (daemon.hpp)
 //   refresh [--live] [--provider KEY]          fetch, parse and store every provider (needs --live or PRICE_BOT_LIVE=1)
@@ -21,8 +23,11 @@
 //                                              into PRICE_BOT_PUBLIC_DIR as the daemon does (releases/, current)
 //   check-sources (--live | --fixture-dir DIR) [--provider KEY]
 //                                              parse each source and print the rates read; stores nothing
-//   validate DIR [--public-key PATH]           check a published directory against a public key
+//   validate (DIR | --bundle FILE) [--public-key PATH]
+//                                              check a published directory (and its catalog.bundle.json, when present),
+//                                              or a catalog bundle on its own, against a public key
 //   keygen                                     write a new Ed25519 key pair; never overwrites
+//   contract                                   print the runtime contract as one line of JSON (contract_document)
 //   --version, --help
 //
 // Configuration comes from the environment, with the reference's variable names where they still apply:
@@ -31,7 +36,12 @@
 //   PRICE_BOT_PUBLIC_DIR                publish --out default, and where run and publish --release keep releases/,
 //                                       current and health.json (default public/v1)
 //   PRICE_BOT_SIGNING_PRIVATE_KEY_PATH  default .secrets/ed25519.key
-//   PRICE_BOT_SIGNING_PUBLIC_KEY_PATH   default .secrets/ed25519.pub
+//   PRICE_BOT_SIGNING_PRIVATE_KEY_FD    an inherited descriptor to read the PEM private key from once, then close;
+//                                       instead of the path (setting both is a configuration error)
+//   PRICE_BOT_SIGNING_PUBLIC_KEY_PATH   optional: when set, run and publish refuse a private key it is not the public
+//                                       half of; validate --public-key and keygen default to .secrets/ed25519.pub
+//   PRICE_BOT_PROVIDERS                 comma-separated live providers that run, refresh and publish fetch and publish
+//                                       (manual providers always); unset: every provider; set and empty: manual only
 //   PRICE_BOT_LIVE                      1/true/yes allows refresh without --live (run always fetches live)
 //   PRICE_BOT_REFRESH_INTERVAL          run's refresh interval: seconds, or 90m / 24h / 2d (default 24h, 15m to 48h)
 //   TMPDIR                              AWS offer downloads; default <state>/scratch, never the system temp directory
@@ -40,9 +50,11 @@
 // run, refresh and publish hold an exclusive lock on <state>/vaulthalla-price-bot.lock, so a command run by hand never
 // interleaves with the daemon: the second one fails at once.
 //
-// Exit status: 0 success (run: stopped by a signal); 1 a provider failed (refresh, after saving the ones that worked),
-// a source failed to parse (check-sources), publish/validate/keygen failed, the lock is held, or run could not start;
-// 2 a usage error, or refresh without --live.
+// Exit status of run (contract.hpp): 0 stopped by a signal; 64 usage error; 75 the lock is held; 78 configuration error
+// (environment, key, provider list); anything else a crash.
+// Every other command: 0 success; 1 a provider failed (refresh, after saving the ones that worked), a source failed to
+// parse (check-sources), publish/validate/keygen failed, a configuration error, or the lock is held; 2 a usage error
+// (an unknown --provider or one PRICE_BOT_PROVIDERS leaves out included), or refresh without --live.
 namespace vh::pricebot::cli {
 
 using Environment = std::map<std::string, std::string>;
@@ -61,7 +73,11 @@ struct Services {
 int run(const std::vector<std::string>& args, const Environment& environment, std::ostream& out, std::ostream& err,
         const Services& services);
 
-// The configuration variables above, as set in this process.
+// {"contract": 1, "artifact_format": "1.0", "bundle": "1.0", "version": "<x.y.z>", "commit": "<hex>" | null,
+//  "commands": [...]}: what `contract` prints (sorted keys, one line).
+[[nodiscard]] json::Value contract_document();
+
+// The configuration variables above, as set in this process (a variable set to "" included).
 [[nodiscard]] Environment process_environment();
 
 }  // namespace vh::pricebot::cli

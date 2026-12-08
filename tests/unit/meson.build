@@ -7,6 +7,7 @@
 pricebot_tests = executable('pricebot-tests',
   files(
     'test_aws_offers.cpp',
+    'test_contract.cpp',
     'test_core_io.cpp',
     'test_daemon.cpp',
     'test_decimal.cpp',
