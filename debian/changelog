@@ -1,0 +1,26 @@
+vaulthalla-price-bot (0.1.0-1) unstable; urgency=medium
+
+  * Publish catalog.bundle.json beside every release and validate it (validate
+    DIR, validate --bundle FILE).
+  * Add the contract command, PRICE_BOT_PROVIDERS and
+    PRICE_BOT_SIGNING_PRIVATE_KEY_FD; run exits 64, 75 or 78 for usage, lock
+    and configuration errors.
+  * Units: RestartPreventExitStatus=64 78; ship docs/runtime-contract.md.
+  * Package the daemon as vaulthalla-price-bot: /usr/bin/vaulthalla-price-bot
+    and /usr/lib/systemd/system/vaulthalla-price-bot.service, neither enabled
+    nor started on install or upgrade, and not restarted by needrestart.
+  * Create the system user vaulthalla-price-bot in postinst when absent; purge
+    removes /var/lib/vaulthalla-price-bot and never /etc/vaulthalla-price-bot.
+  * Build the wraps from archives committed under subprojects/packagecache/
+    (--wrap-mode=nodownload) with -O3, hardening and reproducible build flags;
+    run the unit tests during the build.
+  * run, refresh and check-sources confine themselves before their first
+    request: PR_SET_NO_NEW_PRIVS, Landlock (writes only under the state, public
+    and TMPDIR directories; TCP connect only to 443 and 53 on ABI 4) and a
+    seccomp filter (no exec, processes, unix sockets, other processes, or
+    chmod/chown/xattr/utimes on any file).
+  * run exits 77 when it cannot confine itself; contract reports "sandbox" and
+    health.json a sandbox object.
+  * Units: SystemCallFilter=@sandbox, RestartPreventExitStatus=64 77 78.
+
+ -- Cooper Larson <cooper@valkyrianlabs.com>  Tue, 08 Dec 2026 19:20:48 +0000
