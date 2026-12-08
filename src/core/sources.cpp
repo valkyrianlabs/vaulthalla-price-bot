@@ -74,6 +74,37 @@ const Source* find(std::string_view provider) {
     return nullptr;
 }
 
+bool Coverage::covers(std::string_view provider) const {
+    const Source* source = find(provider);
+    if (source == nullptr) return false;
+    return source->kind == Kind::manual || !live || live->contains(provider);
+}
+
+Coverage parse_coverage(const std::optional<std::string>& value) {
+    if (!value) return {};
+    Coverage out{.live = std::set<std::string, std::less<>>{}};
+    if (value->empty()) return out;
+    std::string_view rest = *value;
+    for (;;) {
+        const std::size_t comma = rest.find(',');
+        std::string_view item = rest.substr(0, comma);
+        while (!item.empty() && item.front() == ' ') item.remove_prefix(1);
+        while (!item.empty() && item.back() == ' ') item.remove_suffix(1);
+        if (item.empty()) throw std::invalid_argument("PRICE_BOT_PROVIDERS has an empty item in \"" + *value + "\"");
+        const Source* source = find(item);
+        if (source == nullptr) {
+            std::string keys;
+            for (const Source& known : all()) keys += (keys.empty() ? "" : ", ") + std::string(known.provider);
+            throw std::invalid_argument("PRICE_BOT_PROVIDERS names an unknown provider '" + std::string(item) +
+                                        "'. Expected some of: " + keys);
+        }
+        if (source->kind != Kind::manual) out.live->emplace(item);
+        if (comma == std::string_view::npos) break;
+        rest.remove_prefix(comma + 1);
+    }
+    return out;
+}
+
 std::string aws_offer_url(std::string_view offer_code, std::string_view region) {
     return "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/" + std::string(offer_code) + "/current/" +
            std::string(region) + "/index.json";

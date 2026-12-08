@@ -107,7 +107,7 @@ void create_exclusive(const std::filesystem::path& path, std::string_view bytes,
     fsync_directory(parent_of(path));
 }
 
-std::string read(const std::filesystem::path& path) {
+std::string read(const std::filesystem::path& path, std::size_t max_bytes) {
     Fd fd(::open(path.c_str(), O_RDONLY | O_CLOEXEC));
     if (fd.get() < 0) fail("cannot open", path);
     std::string out;
@@ -119,6 +119,8 @@ std::string read(const std::filesystem::path& path) {
             fail("cannot read", path);
         }
         if (n == 0) break;
+        if (static_cast<std::size_t>(n) > max_bytes - out.size())
+            fail("more than " + std::to_string(max_bytes) + " bytes in", path, EFBIG);
         out.append(buffer, static_cast<std::size_t>(n));
     }
     return out;

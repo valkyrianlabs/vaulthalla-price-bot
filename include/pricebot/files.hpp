@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Valkyrian Labs LLC
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -21,7 +23,7 @@ void create_exclusive(const std::filesystem::path& path, std::string_view bytes,
 // fsync(2) on a directory, so entries created or renamed in it survive a crash. Throws std::system_error.
 void fsync_directory(const std::filesystem::path& directory);
 
-// The whole file. Throws std::system_error.
-[[nodiscard]] std::string read(const std::filesystem::path& path);
+// The whole file. Throws std::system_error; EFBIG when it holds more than `max_bytes` (nothing past that is read).
+[[nodiscard]] std::string read(const std::filesystem::path& path, std::size_t max_bytes = SIZE_MAX);
 
 }  // namespace vh::pricebot::files
