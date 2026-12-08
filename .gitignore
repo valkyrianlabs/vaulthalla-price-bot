@@ -12,3 +12,4 @@ __pycache__/
 /subprojects/packagecache/
 /subprojects/*/
 !/subprojects/packagefiles/
+.cache/

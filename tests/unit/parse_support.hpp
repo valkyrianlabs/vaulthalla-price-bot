@@ -19,6 +19,20 @@ inline std::string read_fixture(const std::string& name) {
     return read_file(std::filesystem::path(PRICEBOT_FIXTURES_DIR) / name);
 }
 
+// A raw AWS Price List offer fixture (tests/fixtures/aws_offers/).
+inline std::string read_aws_offer(const std::string& name) {
+    return read_file(std::filesystem::path(PRICEBOT_FIXTURES_DIR).parent_path() / "aws_offers" / name);
+}
+
+// regenerate.py's aws_bundle(): an AWS snapshot composed from raw offer fixtures ({region: {offer code: file}}), as
+// stable_json_bytes writes it.
+inline std::string aws_bundle(const json::Value& bundle) {
+    json::Value regions = json::Value::object();
+    for (const auto& [region, offers] : bundle.items())
+        for (const auto& [code, name] : offers.items()) regions[region][code] = json::parse(read_aws_offer(name.get<std::string>()));
+    return json::artifact_bytes({{"format", "vaulthalla.aws-s3-offer-extract.v1"}, {"regions", regions}});
+}
+
 inline json::Value read_parser_golden(const std::string& name) { return json::parse(read_golden("parsers/" + name)); }
 
 // bytes.replace(old, new, count): count < 0 replaces every occurrence.
