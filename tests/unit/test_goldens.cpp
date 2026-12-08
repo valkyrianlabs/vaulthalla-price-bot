@@ -29,8 +29,9 @@ std::vector<std::filesystem::path> golden_artifacts() {
 
 TEST(Goldens, TheRepresentativeSetIsPresent) {
     const auto files = golden_artifacts();
-    // manifest + eight profiles (artifacts/) + one profile through the reference's SQLite store (sqlite/).
-    EXPECT_EQ(files.size(), 10u);
+    // manifest + the 22 profiles of the published directory (artifacts/) + one profile through the reference's
+    // SQLite store (sqlite/).
+    EXPECT_EQ(files.size(), 24u);
 }
 
 TEST(Goldens, EveryArtifactRoundTripsByteForByte) {

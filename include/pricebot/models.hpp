@@ -165,14 +165,15 @@ struct ManifestProfileRef {
     std::optional<std::string> expires_at;
 };
 
+// The reference's manifest less two parts the server never reads (vaulthalla-server#547): `full_catalog` (the
+// zstd-compressed catalog/full.json.zst) and `schemas` (pydantic JSON schemas of the Python models). The C++ publisher
+// writes neither, and reading a manifest that carries them is an error like any other unknown key.
 struct Manifest {
     std::string schema_version{"1.0"};
     std::string catalog_version;
     std::string generated_at;
     std::int64_t profile_count{0};
     std::vector<ManifestProfileRef> profiles;
-    std::map<std::string, std::string> full_catalog;
-    std::map<std::string, std::string> schemas;
     Integrity integrity;
 };
 
@@ -196,6 +197,13 @@ public:
 // The bytes integrity.content_sha256 is computed over: the profile with integrity.content_sha256 and
 // integrity.signature_ref blanked (the reference's profile_json_bytes(blank_integrity=True)).
 [[nodiscard]] std::string rating_profile_hash_bytes(const RatingProfile& profile);
+
+// The bytes a manifest's integrity.content_sha256 is computed over: the manifest with integrity.content_sha256 and
+// integrity.signature_ref blanked (the reference's publisher dumps it once that way, hashes, and dumps again).
+[[nodiscard]] std::string manifest_hash_bytes(const Manifest& manifest);
+
+[[nodiscard]] json::Value to_json(const LatestAttempt& attempt);
+[[nodiscard]] LatestAttempt latest_attempt_from_json(const json::Value& value);
 
 [[nodiscard]] std::string_view to_string(SourceMode mode);
 [[nodiscard]] std::string_view to_string(AttemptStatus status);

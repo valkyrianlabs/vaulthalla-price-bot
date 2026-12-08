@@ -116,7 +116,6 @@ TEST(Models, TheManifestListsEveryPublishedProfile) {
         EXPECT_EQ(ref.expires_at, "2026-12-12T12:30:00Z") << ref.profile_id;
         EXPECT_EQ(ref.signature, ref.href + ".sig");
     }
-    EXPECT_EQ(manifest.full_catalog.at("href"), "catalog/full.json.zst");
     EXPECT_EQ(manifest.integrity.signature_ref, "manifest.json.sig");
 }
 
