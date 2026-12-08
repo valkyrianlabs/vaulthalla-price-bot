@@ -357,10 +357,11 @@ replaced atomically. Only the compiled-in source URLs are ever fetched. The AWS 
 `docs/runtime-contract.md`, "Confinement"; code in `include/pricebot/host/sandbox.hpp`): `PR_SET_NO_NEW_PRIVS`, a
 Landlock ruleset that allows writing only beneath the state, public and `TMPDIR` directories and reading only the
 resolver files and CA certificates besides (on kernels with Landlock ABI 4, Linux 6.7 and later, also TCP connect only
-to ports 443 and 53), and a seccomp filter that refuses exec, new processes, namespaces, unix sockets and anything
-touching other processes. A command that cannot confine itself fetches nothing: `run` exits 77, the others 1. Builds
-for other systems report `"sandbox":"none"` in `contract` and cannot run these commands. Under systemd, the unit's own
-`SystemCallFilter=` must allow `@sandbox` (both shipped units do).
+to ports 443 and 53), and a seccomp filter that refuses exec, new processes, namespaces, unix sockets, anything touching
+other processes, and changes to any file's mode, owner, extended attributes or times. A command that cannot confine
+itself fetches nothing: `run` exits 77, the others 1. Builds for other systems report `"sandbox":"none"` in `contract`
+and cannot run these commands. Under systemd, the unit's own `SystemCallFilter=` must allow `@sandbox` (both shipped
+units do).
 
 `publish` writes what the Python publisher writes, byte for byte for the same state and clock (signatures too), less
 two parts the server never reads: `catalog/full.json.zst` (and the manifest's `full_catalog`) and `schemas/` (and the

@@ -164,8 +164,15 @@ The confinement, on Linux:
   process.
 - **seccomp**, on every thread: no `execve`, no new processes (threads only), no namespaces, mounts, `ptrace`, other
   processes' memory, `bpf`, keyrings, kernel modules, `kexec`, `perf_event_open`, `userfaultfd`, `io_uring`, file
-  handles, SysV IPC or POSIX message queues; signals, priorities and resource limits only for the process itself; no
-  socket but TCP and UDP over IPv4 and IPv6 (no unix sockets, so no local service is reachable), and nothing listens.
+  handles, SysV IPC, POSIX message queues or `memfd_create`; signals, priorities and resource limits only for the
+  process itself; no input pushed into a terminal; no change to any file's mode, owner, extended attributes or times,
+  and no truncation by path (Landlock governs opening a file, not these; modes are set when the bot creates a file);
+  no socket but TCP and UDP over IPv4 and IPv6 (no unix sockets, so no local service is reachable), and nothing
+  listens.
+
+Confinement protects everything outside the bot, not the bot itself: UDP to any address stays open (the resolver needs
+it) and HTTPS to any address is its job, so a compromised parser could still send out the signing key the process holds
+in memory, or alter its own state and published files.
 
 Nothing a supervisor sets may depend on more than that: the bot reaches no proxy except one on port 443,
 resolves names through the `dns` source of `nsswitch.conf` (modules that need a unix socket, such as `resolve`, are

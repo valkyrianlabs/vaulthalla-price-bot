@@ -23,8 +23,10 @@
 //      allow, like the house pattern of Vaulthalla Server's preview helpers, denying what the bot never needs: new
 //      programs and processes (threads only), namespaces, mounts, ptrace and other processes' memory, signals or
 //      scheduling knobs aimed at other processes, bpf, keyrings, kernel modules, kexec, perf, userfaultfd, io_uring,
-//      file handles, SysV IPC and POSIX message queues, and every socket but TCP/UDP over IPv4/IPv6 (a socketpair
-//      stays allowed: libcurl wakes itself through one). Another architecture's system calls kill the process.
+//      file handles, SysV IPC and POSIX message queues, memfd, terminal input injection, every socket but TCP/UDP over
+//      IPv4/IPv6 (a socketpair stays allowed: libcurl wakes itself through one), and every change to a file's mode,
+//      owner, extended attributes or times, and truncation by path, which Landlock does not govern and the bot never
+//      needs. Another architecture's system calls kill the process.
 // Elsewhere apply reports that nothing is supported, so the confined commands refuse to run.
 namespace vh::pricebot::host::sandbox {
 

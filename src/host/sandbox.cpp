@@ -294,6 +294,18 @@ constexpr std::uint32_t kAuditArch = AUDIT_ARCH_AARCH64;
 
 #if defined(__x86_64__) || defined(__aarch64__)
 
+// Newer than some build hosts' headers; the same number on every architecture here. A kernel without them answers
+// ENOSYS anyway, so denying them costs nothing there.
+#ifndef __NR_fchmodat2
+#define __NR_fchmodat2 452
+#endif
+#ifndef __NR_setxattrat
+#define __NR_setxattrat 463
+#endif
+#ifndef __NR_removexattrat
+#define __NR_removexattrat 466
+#endif
+
 constexpr std::uint32_t kOffsetNr = offsetof(seccomp_data, nr);
 constexpr std::uint32_t kOffsetArch = offsetof(seccomp_data, arch);
 
@@ -487,7 +499,9 @@ std::vector<SyscallRule> seccomp_rules() {
     // No descriptor may be armed to signal another process, and no lease may stall another process's open.
     rules.push_back({__NR_fcntl,
                      {if_equal(1, F_SETOWN), if_equal(1, F_SETOWN_EX), if_equal(1, F_SETSIG), if_equal(1, F_SETLEASE)}});
-    rules.push_back({__NR_ioctl, {if_equal(1, FIOSETOWN), if_equal(1, SIOCSPGRP)}});
+    // Nor may it push input into a terminal it inherited (a hand-run command), which the shell would then run.
+    rules.push_back({__NR_ioctl,
+                     {if_equal(1, FIOSETOWN), if_equal(1, SIOCSPGRP), if_equal(1, TIOCSTI), if_equal(1, TIOCLINUX)}});
 
     // Kernel objects that would outlive the bot: SysV IPC and POSIX message queues.
     for (const long nr : {__NR_shmget, __NR_shmat, __NR_shmdt, __NR_shmctl, __NR_msgget, __NR_msgsnd, __NR_msgrcv,
@@ -506,6 +520,42 @@ std::vector<SyscallRule> seccomp_rules() {
         deny(nr);
     // An execution domain change (READ_IMPLIES_EXEC among them) is never needed.
     deny(__NR_personality);
+    // No anonymous files: the bot never needs one, and with exec denied there is nothing else to use them for.
+    deny(__NR_memfd_create);
+
+    // Metadata. Landlock governs opening, creating, renaming and removing, not a file's mode, owner, extended
+    // attributes or times, nor (before ABI 3) truncating it by path. Under a supervisor that shares its user, those
+    // would reach every file the supervisor owns, opened or not: its data's permissions and the mtimes its own sync
+    // logic reads. The bot needs none of them, on any file: modes are set when a file or directory is created
+    // (open(2) and mkdir(2) with a mode), and its own truncation is ftruncate(2) on a descriptor it opened.
+    for (const long nr : {static_cast<long>(__NR_fchmod), static_cast<long>(__NR_fchmodat),
+                          static_cast<long>(__NR_fchmodat2), static_cast<long>(__NR_fchown),
+                          static_cast<long>(__NR_fchownat), static_cast<long>(__NR_setxattr),
+                          static_cast<long>(__NR_lsetxattr), static_cast<long>(__NR_fsetxattr),
+                          static_cast<long>(__NR_setxattrat), static_cast<long>(__NR_removexattr),
+                          static_cast<long>(__NR_lremovexattr), static_cast<long>(__NR_fremovexattr),
+                          static_cast<long>(__NR_removexattrat), static_cast<long>(__NR_utimensat),
+                          static_cast<long>(__NR_truncate)})
+        deny(nr);
+    // The legacy forms, where the architecture has them (x86_64 does, aarch64 does not).
+#if defined(__NR_chmod)
+    deny(__NR_chmod);
+#endif
+#if defined(__NR_chown)
+    deny(__NR_chown);
+#endif
+#if defined(__NR_lchown)
+    deny(__NR_lchown);
+#endif
+#if defined(__NR_utime)
+    deny(__NR_utime);
+#endif
+#if defined(__NR_utimes)
+    deny(__NR_utimes);
+#endif
+#if defined(__NR_futimesat)
+    deny(__NR_futimesat);
+#endif
     return rules;
 }
 

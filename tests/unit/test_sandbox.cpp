@@ -25,6 +25,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 #include <thread>
 #endif
 
@@ -373,6 +374,20 @@ std::string probe(const std::filesystem::path& root, const sandbox::HostFacts& f
            "create outside refused");
     errno = 0;
     expect(::open("/etc/passwd", O_RDONLY | O_CLOEXEC) < 0 && errno == EACCES, "/etc/passwd refused");
+    // Nor its metadata, which Landlock does not govern: mode, owner, extended attributes, times, truncation by path.
+    const std::string outside = (root / "outside.txt").string();
+    errno = 0;
+    expect(::chmod(outside.c_str(), 0666) < 0 && errno == EPERM, "chmod outside refused");
+    errno = 0;
+    expect(::fchmodat(AT_FDCWD, outside.c_str(), 0666, 0) < 0 && errno == EPERM, "fchmodat outside refused");
+    errno = 0;
+    expect(::chown(outside.c_str(), ::getuid(), ::getgid()) < 0 && errno == EPERM, "chown outside refused");
+    errno = 0;
+    expect(::utimensat(AT_FDCWD, outside.c_str(), nullptr, 0) < 0 && errno == EPERM, "utimensat outside refused");
+    errno = 0;
+    expect(::setxattr(outside.c_str(), "user.pricebot", "x", 1, 0) < 0 && errno == EPERM, "setxattr outside refused");
+    errno = 0;
+    expect(::truncate(outside.c_str(), 0) < 0 && errno == EPERM, "truncate outside refused");
     errno = 0;
     expect(::opendir("/etc") == nullptr && errno == EACCES, "listing /etc refused");
     // What HTTPS reads stays readable.
@@ -436,6 +451,8 @@ TEST(SandboxBoundary, TheRealConfinementHoldsInAChildProcess) {
     TempDir dir;
     for (const char* sub : {"state", "public", "scratch"}) std::filesystem::create_directories(dir / sub);
     test::write_file(dir / "outside.txt", "not for the bot");
+    std::filesystem::permissions(dir / "outside.txt", std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
+    const auto mtime_before = std::filesystem::last_write_time(dir / "outside.txt");
 
     int fds[2];
     ASSERT_EQ(::pipe(fds), 0);
@@ -465,8 +482,11 @@ TEST(SandboxBoundary, TheRealConfinementHoldsInAChildProcess) {
     ASSERT_TRUE(WIFEXITED(status)) << "the child died of signal " << (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
     EXPECT_EQ(WEXITSTATUS(status), 0);
     EXPECT_EQ(result, "ok:") << "Landlock ABI " << abi;
-    // The child's confinement never reached this process.
-    EXPECT_NO_THROW((void)test::read_file(dir / "outside.txt"));
+    // The child's confinement never reached this process, and the file outside is as it was.
+    EXPECT_EQ(test::read_file(dir / "outside.txt"), "not for the bot");
+    EXPECT_EQ(std::filesystem::status(dir / "outside.txt").permissions(),
+              std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
+    EXPECT_EQ(std::filesystem::last_write_time(dir / "outside.txt"), mtime_before);
 }
 
 #endif
