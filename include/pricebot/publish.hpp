@@ -86,11 +86,11 @@ using BundleFiles = std::map<std::string, std::string>;
 // profiles first, then public-key.pem, the manifest and its signature, and the bundle last; profile files under
 // profiles/ that the new manifest does not list are removed.
 PublishResult publish_profiles(std::vector<RatingProfile> profiles, const Signer& signer, const Clock& clock,
-                               const std::filesystem::path& out);
+                               const std::filesystem::path& out, const Signer* profile_signer = nullptr);
 
 // publishable_profiles + publish_profiles.
 PublishResult publish(const StateStore& state, const Signer& signer, const Clock& clock, const std::filesystem::path& out,
-                      const sources::Coverage& coverage = {});
+                      const sources::Coverage& coverage = {}, const Signer* profile_signer = nullptr);
 
 class ValidationError : public std::runtime_error {
 public:

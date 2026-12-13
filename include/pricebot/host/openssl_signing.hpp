@@ -24,6 +24,8 @@ public:
 class OpenSslSigner final : public Signer {
 public:
     // Throws KeyError.
+    // A fresh per-publication profile signer. Its private key never leaves the OpenSSL handle.
+    static OpenSslSigner generate();
     static OpenSslSigner from_pem(std::string_view private_key_pem);
     static OpenSslSigner from_file(const std::filesystem::path& path);
     // Reads the PEM from inherited file descriptor `fd` to its end (at most kMaxKeyBytes), closes it whatever happens,
@@ -54,6 +56,7 @@ public:
     OpenSslVerifier& operator=(OpenSslVerifier&&) noexcept;
     ~OpenSslVerifier() override;
 
+    [[nodiscard]] std::unique_ptr<Verifier> profile_verifier(std::string_view pem) const override;
     [[nodiscard]] bool verify(std::string_view message, std::string_view signature) const override;
 
 private:

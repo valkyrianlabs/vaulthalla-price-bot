@@ -1,0 +1,18 @@
+[Unit]
+Description=Provision the standalone Vaulthalla price publisher identity
+Before=vaulthalla-price-bot.service
+
+[Service]
+Type=oneshot
+ConfigurationDirectory=vaulthalla-price-bot
+ConfigurationDirectoryMode=0755
+RuntimeDirectory=vaulthalla-price-bot-key
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/lib/vaulthalla-price-bot/provision-key
+ProtectSystem=strict
+ReadWritePaths=/var/lib/systemd
+ProtectHome=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

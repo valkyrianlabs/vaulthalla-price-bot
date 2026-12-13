@@ -174,6 +174,7 @@ struct Manifest {
     std::string generated_at;
     std::int64_t profile_count{0};
     std::vector<ManifestProfileRef> profiles;
+    std::optional<std::string> profile_signing_key{};
     Integrity integrity;
 };
 

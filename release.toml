@@ -44,6 +44,8 @@ architecture = "amd64"
 required_paths = [
   "usr/bin/vaulthalla-price-bot",
   "usr/lib/systemd/system/vaulthalla-price-bot.service",
+  "usr/lib/systemd/system/vaulthalla-price-bot-key.service",
+  "usr/lib/vaulthalla-price-bot/provision-key",
   "etc/needrestart/conf.d/50-vaulthalla-price-bot.conf",
   "usr/share/doc/vaulthalla-price-bot/copyright",
 ]

@@ -67,6 +67,23 @@ if pgrep -f "/usr/bin/${PKG}" >/dev/null; then fail "${PKG} is running after ins
 systemd-analyze verify /usr/lib/systemd/system/${PKG}.service || fail "systemd-analyze verify failed"
 step "installed: nothing enabled, running or created; unit verifies"
 
+step "standalone publisher first start and restart in the disposable container"
+export CONFIGURATION_DIRECTORY=/etc/$PKG RUNTIME_DIRECTORY=/run/$PKG-key
+install -d -m 0755 "$CONFIGURATION_DIRECTORY"
+install -d -m 0700 "$RUNTIME_DIRECTORY"
+/usr/lib/$PKG/provision-key
+test -s "$CONFIGURATION_DIRECTORY/signing.pub"
+test ! -e "$CONFIGURATION_DIRECTORY/signing.key"
+test "$(stat -c '%a' "$CONFIGURATION_DIRECTORY/signing.cred")" = 600
+systemd-creds decrypt --name=signing.key "$CONFIGURATION_DIRECTORY/signing.cred" - |
+    cmp - "$RUNTIME_DIRECTORY/signing.key"
+mv "$CONFIGURATION_DIRECTORY/signing.cred" "$RUNTIME_DIRECTORY/original"
+if /usr/lib/$PKG/provision-key; then fail "replaced a missing identity"; fi
+mv "$RUNTIME_DIRECTORY/original" "$CONFIGURATION_DIRECTORY/signing.cred"
+/usr/lib/$PKG/provision-key
+rm -f "$RUNTIME_DIRECTORY/signing.key" "$RUNTIME_DIRECTORY/signing.cred" "$RUNTIME_DIRECTORY/signing.pub"
+unset RUNTIME_DIRECTORY CONFIGURATION_DIRECTORY
+
 step "reinstall (idempotent maintainer scripts)"
 apt-get install -y -q --reinstall "${deb}" >/dev/null
 dpkg-reconfigure "${PKG}" >/dev/null

@@ -394,6 +394,24 @@ protected:
     host::OpenSslVerifier verifier = host::OpenSslVerifier::from_file(test::test_public_key());
 };
 
+TEST_F(Releases, OnlyThePublisherCanAuthorizeEachGenerationsNewProfileKey) {
+    const auto first = publish();
+    const auto second = publish();
+    const auto& a = first.publish.manifest.profile_signing_key;
+    const auto& b = second.publish.manifest.profile_signing_key;
+    ASSERT_TRUE(a);
+    ASSERT_TRUE(b);
+    EXPECT_NE(*a, *b);
+    EXPECT_NE(*b, signer.public_key_pem());
+    const auto dir2 = dir / "public/current";
+    EXPECT_NO_THROW((void)validate(dir2, verifier));
+    EXPECT_THROW((void)validate(dir2, host::OpenSslVerifier::from_pem(*b)), ValidationError);
+    const auto sig = second.publish.manifest.profiles.front().signature;
+    std::filesystem::copy_file(dir / "public/releases" / first.name / sig, dir2 / sig,
+                               std::filesystem::copy_options::overwrite_existing);
+    EXPECT_THROW((void)validate(dir2, verifier), ValidationError);
+}
+
 TEST_F(Releases, KeepTheNewestThreeAndServeTheNewest) {
     std::vector<std::size_t> pruned;
     for (int i = 0; i < 5; ++i) {

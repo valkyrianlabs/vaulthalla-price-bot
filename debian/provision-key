@@ -1,0 +1,36 @@
+#!/bin/sh
+# Only the packaged standalone unit needs an identity. Managed bots receive theirs over an inherited fd.
+set -eu
+umask 077
+dir=${CONFIGURATION_DIRECTORY:?}
+tmp=${RUNTIME_DIRECTORY:?}
+cred=$dir/signing.cred
+pub=$dir/signing.pub
+legacy=$dir/signing.key
+for path in "$cred" "$pub" "$legacy"; do
+    if [ -L "$path" ]; then echo "Refusing symlink at $path" >&2; exit 1; fi
+done
+if [ -e "$cred" ]; then
+    if [ ! -s "$cred" ] || [ ! -s "$pub" ]; then echo "Incomplete publisher identity" >&2; exit 1; fi
+    exit 0
+fi
+
+# Upgrade in place without replacing or removing an operator's original key. The daemon
+# still checks the public half before any network access.
+if [ -e "$legacy" ]; then
+    if [ ! -s "$pub" ] || [ ! -s "$legacy" ]; then echo "Incomplete legacy publisher identity" >&2; exit 1; fi
+    key=$legacy
+else
+    if [ -e "$pub" ]; then echo "Publisher key missing, refusing to change identity" >&2; exit 1; fi
+    key=$tmp/signing.key
+    PRICE_BOT_SIGNING_PRIVATE_KEY_PATH="$key" PRICE_BOT_SIGNING_PUBLIC_KEY_PATH="$tmp/signing.pub" \
+        /usr/bin/vaulthalla-price-bot keygen
+fi
+# The private scratch file lives only in systemd's root-only runtime directory, removed on unit exit.
+systemd-creds encrypt --with-key=host --name=signing.key "$key" "$tmp/signing.cred"
+if [ "$key" != "$legacy" ]; then
+    install -m 0644 "$tmp/signing.pub" "$pub"
+else
+    echo "Existing signing.key preserved. Keep it protected as a private backup." >&2
+fi
+install -m 0600 "$tmp/signing.cred" "$cred"
