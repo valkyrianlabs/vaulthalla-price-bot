@@ -3,6 +3,7 @@
 
 #include "pricebot/contract.hpp"
 #include "pricebot/files.hpp"
+#include "pricebot/host/openssl_signing.hpp"
 #include "pricebot/models.hpp"
 #include "pricebot/refresh.hpp"
 #include "pricebot/sources.hpp"
@@ -317,7 +318,9 @@ ReleaseResult publish_release(const StateStore& state, const Signer& signer, con
         if (errno != EEXIST || n >= 1000) fail("cannot create release directory", directory);
     }
     try {
-        result.publish = publish(state, signer, clock, directory, coverage);
+        // Bind a new RAM-only profile key to this exact manifest. The publisher id survives rotation.
+        const auto profiles = host::OpenSslSigner::generate();
+        result.publish = publish(state, signer, clock, directory, coverage, &profiles);
         (void)validate(directory, verifier);
         fsync_tree(directory);
         files::fsync_directory(releases);

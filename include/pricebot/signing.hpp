@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Valkyrian Labs LLC
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -23,6 +24,8 @@ public:
 class Verifier {
 public:
     virtual ~Verifier() = default;
+    // Used only after verifying the manifest with the pinned publisher. No fallback for unsupported hosts.
+    [[nodiscard]] virtual std::unique_ptr<Verifier> profile_verifier(std::string_view) const { return {}; }
     // Whether `signature` (64 raw bytes) is a valid Ed25519 signature of `message`.
     [[nodiscard]] virtual bool verify(std::string_view message, std::string_view signature) const = 0;
 };

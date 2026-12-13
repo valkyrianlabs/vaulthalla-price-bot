@@ -1,1 +1,3 @@
 debian/needrestart/50-vaulthalla-price-bot.conf etc/needrestart/conf.d/
+debian/provision-key usr/lib/vaulthalla-price-bot/
+debian/vaulthalla-price-bot-key.service usr/lib/systemd/system/

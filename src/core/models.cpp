@@ -558,6 +558,7 @@ Manifest manifest_from_json(const json::Value& value) {
     out.catalog_version = r.string("catalog_version");
     out.generated_at = r.string("generated_at");
     out.profile_count = r.integer("profile_count");
+    if (r.optional("profile_signing_key", false)) out.profile_signing_key = r.string("profile_signing_key");
     const json::Value& profiles = r.required("profiles");
     if (!profiles.is_array()) throw ModelError(r.path("profiles") + ": expected an array");
     for (std::size_t i = 0; i < profiles.size(); ++i)
@@ -575,6 +576,7 @@ json::Value to_json(const Manifest& manifest) {
     out["catalog_version"] = manifest.catalog_version;
     out["generated_at"] = manifest.generated_at;
     out["profile_count"] = manifest.profile_count;
+    put(out, "profile_signing_key", manifest.profile_signing_key);
     json::Value profiles = json::Value::array();
     for (const auto& ref : manifest.profiles) {
         json::Value entry = {{"profile_id", ref.profile_id},

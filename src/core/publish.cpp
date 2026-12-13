@@ -182,7 +182,7 @@ std::vector<RatingProfile> publishable_profiles(const StateStore& state, std::ve
 }
 
 PublishResult publish_profiles(std::vector<RatingProfile> profiles, const Signer& signer, const Clock& clock,
-                               const std::filesystem::path& out) {
+                               const std::filesystem::path& out, const Signer* profile_signer) {
     std::stable_sort(profiles.begin(), profiles.end(), [](const auto& a, const auto& b) { return a.profile_id < b.profile_id; });
     if (profiles.empty()) throw PublishError("No profiles found. Run refresh --live first.");
     std::vector<std::string> not_fetched;
@@ -225,13 +225,14 @@ PublishResult publish_profiles(std::vector<RatingProfile> profiles, const Signer
             .effective_at = profile.effective_at,
             .expires_at = profile.expires_at,
         });
-        artifacts[rel + ".sig"] = signature_file_bytes(signer.sign(payload));
+        artifacts[rel + ".sig"] = signature_file_bytes((profile_signer ? *profile_signer : signer).sign(payload));
         artifacts[rel] = std::move(payload);
     }
 
     Manifest& manifest = result.manifest;
     manifest.catalog_version = catalog_version;
     manifest.generated_at = generated_at;
+    if (profile_signer) manifest.profile_signing_key = profile_signer->public_key_pem();
     manifest.profile_count = static_cast<std::int64_t>(manifest.profiles.size());
     manifest.integrity.content_sha256 = sha256_hex(manifest_bytes(manifest));
     manifest.integrity.signature_ref = "manifest.json.sig";
@@ -256,10 +257,10 @@ PublishResult publish_profiles(std::vector<RatingProfile> profiles, const Signer
 }
 
 PublishResult publish(const StateStore& state, const Signer& signer, const Clock& clock, const std::filesystem::path& out,
-                      const sources::Coverage& coverage) {
+                      const sources::Coverage& coverage, const Signer* profile_signer) {
     std::vector<std::string> problems;
     std::vector<RatingProfile> profiles = publishable_profiles(state, &problems, coverage);
-    PublishResult result = publish_profiles(std::move(profiles), signer, clock, out);
+    PublishResult result = publish_profiles(std::move(profiles), signer, clock, out, profile_signer);
     result.state_problems = std::move(problems);
     return result;
 }
@@ -270,14 +271,14 @@ using Reader = std::function<std::string(const std::string& rel)>;
 
 // validate_manifest over files read through `read`, which throws ValidationError for a file it cannot supply.
 ValidationResult validate_files(const Reader& read, const Verifier& verifier) {
-    const auto check_signature = [&](const std::string& rel, const std::string& payload, const std::string& sig_rel) {
+    const auto check_signature = [&](const Verifier& key, const std::string& rel, const std::string& payload, const std::string& sig_rel) {
         const auto signature = read_signature_file(read(sig_rel));
         if (!signature) throw ValidationError(sig_rel + ": not a detached Ed25519 signature (base64 of 64 bytes)");
-        if (!verifier.verify(payload, *signature)) throw ValidationError(rel + ": signature verification failed");
+        if (!key.verify(payload, *signature)) throw ValidationError(rel + ": signature verification failed");
     };
 
     const std::string manifest_payload = read("manifest.json");
-    check_signature("manifest.json", manifest_payload, "manifest.json.sig");
+    check_signature(verifier, "manifest.json", manifest_payload, "manifest.json.sig");
     ValidationResult result;
     try {
         result.manifest = parse_manifest(manifest_payload);
@@ -285,6 +286,11 @@ ValidationResult validate_files(const Reader& read, const Verifier& verifier) {
         throw ValidationError(std::string("manifest.json: ") + error.what());
     }
     const Manifest& manifest = result.manifest;
+    std::unique_ptr<Verifier> profile_key;
+    if (manifest.profile_signing_key) {
+        profile_key = verifier.profile_verifier(*manifest.profile_signing_key);
+        if (!profile_key) throw ValidationError("manifest.json: invalid profile signing key");
+    }
     if (manifest.integrity.signature_ref != "manifest.json.sig")
         throw ValidationError("manifest.json: integrity.signature_ref is not manifest.json.sig");
     if (manifest.integrity.content_sha256 != sha256_hex(manifest_hash_bytes(manifest)))
@@ -299,7 +305,7 @@ ValidationResult validate_files(const Reader& read, const Verifier& verifier) {
         if (!seen.insert(ref.href).second) throw ValidationError("manifest.json: " + ref.href + " is listed twice");
         const std::string payload = read(ref.href);
         if (sha256_hex(payload) != ref.sha256) throw ValidationError("Profile hash mismatch for " + ref.href);
-        check_signature(ref.href, payload, ref.signature);
+        check_signature(profile_key ? *profile_key : verifier, ref.href, payload, ref.signature);
         RatingProfile profile;
         try {
             profile = parse_rating_profile(payload);

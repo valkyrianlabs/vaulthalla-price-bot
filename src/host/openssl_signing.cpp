@@ -4,6 +4,7 @@
 #include "pricebot/files.hpp"
 
 #include <cerrno>
+#include <fcntl.h>
 #include <openssl/bio.h>
 #include <openssl/crypto.h>
 #include <openssl/err.h>
@@ -139,7 +140,9 @@ OpenSslSigner OpenSslSigner::from_fd(int fd) {
 
 OpenSslSigner OpenSslSigner::from_file(const std::filesystem::path& path) {
     try {
-        return from_pem(read_key_file(path));
+        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) throw KeyError(std::generic_category().message(errno));
+        return from_fd(fd);
     } catch (const KeyError& error) {
         throw KeyError(path.string() + ": " + error.what());
     }
@@ -194,12 +197,32 @@ bool OpenSslVerifier::verify(std::string_view message, std::string_view signatur
     return ok == 1;
 }
 
-KeyPairPem generate_key_pair() {
+std::unique_ptr<Verifier> OpenSslVerifier::profile_verifier(std::string_view pem) const {
+    try {
+        auto verifier = from_pem(pem);
+        if (public_pem(verifier.key_->key.get()) != pem) return {};
+        return std::make_unique<OpenSslVerifier>(std::move(verifier));
+    } catch (const KeyError&) {
+        return {};
+    }
+}
+
+namespace {
+Pkey fresh_key() {
     std::unique_ptr<EVP_PKEY_CTX, PkeyCtxFree> ctx(EVP_PKEY_CTX_new_from_name(nullptr, "ED25519", nullptr));
     EVP_PKEY* raw = nullptr;
     if (!ctx || EVP_PKEY_keygen_init(ctx.get()) != 1 || EVP_PKEY_generate(ctx.get(), &raw) != 1)
         throw KeyError(openssl_error("cannot generate an Ed25519 key"));
-    Pkey key(raw);
+    return Pkey(raw);
+}
+}  // namespace
+
+OpenSslSigner OpenSslSigner::generate() {
+    return OpenSslSigner(std::make_unique<Key>(Key{fresh_key()}));
+}
+
+KeyPairPem generate_key_pair() {
+    Pkey key = fresh_key();
     Bio bio(BIO_new(BIO_s_mem()));
     if (!bio || PEM_write_bio_PrivateKey(bio.get(), key.get(), nullptr, nullptr, 0, nullptr, nullptr) != 1)
         throw KeyError(openssl_error("cannot write the private key"));

@@ -1,0 +1,1 @@
+- Rotate Ed25519 profile keys per daemon publication and provision a standalone publisher credential at first start.

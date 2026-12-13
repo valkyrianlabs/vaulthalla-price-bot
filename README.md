@@ -14,8 +14,8 @@ sudo apt update
 sudo apt install vaulthalla-price-bot
 ```
 
-It installs `/usr/bin/vaulthalla-price-bot` and the unit `vaulthalla-price-bot.service`. Nothing runs until you give it
-a signing key and enable the unit, or a Vaulthalla Server manages it: installing or upgrading starts, enables and
+It installs `/usr/bin/vaulthalla-price-bot` and the unit `vaulthalla-price-bot.service`. The standalone unit provisions a local
+publisher identity on first start. Vaulthalla Server can also manage the bot directly. In either case, installing or upgrading starts, enables and
 restarts nothing. Setup: `/usr/share/doc/vaulthalla-price-bot/README.Debian`. Releases carry the package, `SHA256SUMS`
 and `SHA256SUMS.minisig`, signed with the Valkyrian Labs release-signing key (see vaulthalla-server's README, "Verify a
 release").

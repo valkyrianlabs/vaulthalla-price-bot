@@ -10,9 +10,8 @@ Description=Vaulthalla price bot
 Documentation=file:/usr/share/doc/vaulthalla-price-bot/README.Debian
 Documentation=https://github.com/valkyrianlabs/vaulthalla-price-bot
 Wants=network-online.target
-After=network-online.target
-# Without its signing key the unit fails at once with this message instead of failing to load the credential.
-AssertPathExists=/etc/vaulthalla-price-bot/signing.key
+Requires=vaulthalla-price-bot-key.service
+After=network-online.target vaulthalla-price-bot-key.service
 
 [Service]
 Type=exec
@@ -39,8 +38,8 @@ UMask=0022
 Environment=PRICE_BOT_STATE_DIR=/var/lib/vaulthalla-price-bot/state
 Environment=PRICE_BOT_PUBLIC_DIR=/var/lib/vaulthalla-price-bot/public
 Environment=PRICE_BOT_REFRESH_INTERVAL=24h
-# The private key stays root-owned 0600 at rest; systemd hands the service a private copy under $CREDENTIALS_DIRECTORY.
-LoadCredential=signing.key:/etc/vaulthalla-price-bot/signing.key
+# systemd unwraps the host credential only for this service.
+LoadCredentialEncrypted=signing.key:/etc/vaulthalla-price-bot/signing.cred
 Environment=PRICE_BOT_SIGNING_PRIVATE_KEY_PATH=%d/signing.key
 Environment=PRICE_BOT_SIGNING_PUBLIC_KEY_PATH=/etc/vaulthalla-price-bot/signing.pub
 

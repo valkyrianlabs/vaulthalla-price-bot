@@ -16,19 +16,17 @@ What installing does
 Running it standalone
 ---------------------
 
-The unit needs an Ed25519 signing key pair in /etc/vaulthalla-price-bot/.
-The private key never leaves the host; consumers pin the public key.
-
-  sudo install -d -o root -g root -m 0755 /etc/vaulthalla-price-bot
-  sudo env PRICE_BOT_SIGNING_PRIVATE_KEY_PATH=/etc/vaulthalla-price-bot/signing.key \
-           PRICE_BOT_SIGNING_PUBLIC_KEY_PATH=/etc/vaulthalla-price-bot/signing.pub \
-           vaulthalla-price-bot keygen
-  sudo chmod 0600 /etc/vaulthalla-price-bot/signing.key
-  sudo chmod 0644 /etc/vaulthalla-price-bot/signing.pub
   sudo systemctl enable --now vaulthalla-price-bot.service
 
-keygen never overwrites an existing key. The unit hands the private key to
-the service through LoadCredential=, so it stays root-owned 0600 at rest.
+On first start the unit creates a local publisher identity. Share only
+/etc/vaulthalla-price-bot/signing.pub with consumers. The private credential
+in signing.cred is bound to this host by systemd. Keep the host's credential
+secret with secure backups. Existing signing.key files are imported and
+left in place. Protect any such originals as private backups.
+
+Each publication has a fresh in-memory profile key. The local publisher
+signs its public half and profile hashes together in the manifest.
+Upgrade consumers to support profile_signing_key before updating a producer.
 
 The bot opens no listener. Every 24 hours it refreshes every provider and
 publishes the signed artifacts under /var/lib/vaulthalla-price-bot/public/

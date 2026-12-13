@@ -30,5 +30,5 @@ Description: Signed object storage price catalogs for Vaulthalla
  listener: a web server, or a Vaulthalla Server, serves what it writes.
  .
  Installing the package starts and enables nothing. Run it standalone by
- giving it a signing key and enabling vaulthalla-price-bot.service, or let a
+ enabling vaulthalla-price-bot.service to provision a local identity, or let a
  Vaulthalla Server manage it.

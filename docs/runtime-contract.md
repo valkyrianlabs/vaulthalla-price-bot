@@ -136,7 +136,10 @@ It is a container, not a trust object, and has no signature of its own. A consum
    value a string; every key a plain relative path);
 2. verifies `manifest.json` against `manifest.json.sig` with the publisher key it pins (never `public-key.pem`);
 3. for every profile the manifest lists, requires the file and its signature in the bundle, its sha256 equal to the
-   manifest's, and its signature valid under the same key;
+   manifest's, and its signature valid under the exact Ed25519 PEM in the authenticated manifest's
+   `profile_signing_key`. The daemon generates this key in memory for each publication. Only manifests
+   without that field use the manifest signer directly for profiles. A profile key cannot authorize a manifest
+   or any other generation.
 4. refuses any file in the bundle that the manifest does not list.
 
 `vaulthalla-price-bot validate --bundle FILE --public-key PEM` does exactly this; `validate DIR` also checks that a
